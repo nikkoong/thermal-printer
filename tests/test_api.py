@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import base64
+import io
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+from PIL import Image
 
 from thermal.config import Config
 from thermal.service import create_app
@@ -60,6 +63,70 @@ def test_config_and_templates(tmp_path: Path) -> None:
         data = client.get("/api/config").json()
         assert "styles" in data
         assert "note" in data["styles"]
+        assert "typography" in data["features"]
+        assert "auto_footer" in data["features"]
+        assert "photo_mode" in data["features"]
 
         templates = client.get("/api/templates").json()
         assert len(templates["samples"]) >= 3
+
+
+def test_typography_drawings_and_fonts(tmp_path: Path) -> None:
+    config = Config(transport="mock")
+    app = create_app(config=config, mock=True, data_dir=tmp_path)
+    with TestClient(app) as client:
+        payload = {
+            "message": "Hello **world**",
+            "title": "STYLED",
+            "style": "note",
+            "orientation": "vertical",
+            "font_size": 22,
+            "font_weight": 700,
+            "font_underline": True,
+            "text_align": "center",
+            "density": 2,
+            "feed_dots": 120,
+            "min_height": 300,
+            "drawings": [
+                {"tool": "ellipse", "points": [[0.2, 0.4], [0.8, 0.9]], "stroke_width": 3},
+                {"tool": "text", "points": [[0.1, 0.1]], "text": "label", "font_size": 18},
+            ],
+        }
+        preview = client.post("/api/preview", json=payload)
+        assert preview.status_code == 200, preview.text
+        assert preview.headers["X-Print-Width"] == "384"
+        assert int(preview.headers["X-Print-Height"]) >= 300
+        assert preview.headers["X-Print-Density"] == "2"
+        assert preview.headers["X-Print-Feed"] == "120"
+
+        fonts = client.get("/api/fonts")
+        assert fonts.status_code == 200
+        assert isinstance(fonts.json()["families"], list)
+
+        blank = client.post("/api/preview", json={"message": "", "min_height": 500})
+        assert blank.status_code == 200
+
+        invalid = client.post(
+            "/api/preview",
+            json={"message": "x", "drawings": [{"tool": "invalid"}]},
+        )
+        assert invalid.status_code == 422
+
+
+def test_photo_mode_preview_headers(tmp_path: Path) -> None:
+    buffer = io.BytesIO()
+    Image.linear_gradient("L").save(buffer, format="PNG")
+    encoded = base64.b64encode(buffer.getvalue()).decode()
+
+    config = Config(transport="mock")
+    app = create_app(config=config, mock=True, data_dir=tmp_path)
+    with TestClient(app) as client:
+        payload = {"message": "", "image_base64": encoded, "photo_mode": True}
+        photo = client.post("/api/preview", json=payload)
+        assert photo.status_code == 200, photo.text
+        assert photo.headers["X-Print-Mode"] == "photo"
+
+        payload["photo_mode"] = False
+        mono = client.post("/api/preview", json=payload)
+        assert mono.status_code == 200, mono.text
+        assert mono.headers["X-Print-Mode"] == "mono"

@@ -36,6 +36,10 @@ MXW01_CMD_FLUSH = 0xAD
 MXW01_CMD_PRINT_TYPE = 0xB0
 MXW01_CMD_VERSION = 0xB1
 
+MXW01_MODE_MONO = 0x00
+MXW01_MODE_MONO_LESS_FEED = 0x01
+MXW01_MODE_GRAYSCALE = 0x02
+
 _MXW01_STATES = {0: "standby", 1: "printing", 2: "feeding paper", 3: "ejecting paper"}
 _MXW01_ERRORS = {
     0x01: "no paper",
@@ -244,6 +248,55 @@ def mxw01_raster(
     if feed:
         data += bytes(width_bytes * feed)
     return data, rows + feed, width_bytes
+
+
+def mxw01_grayscale_data(image: Image.Image, width_px: int = MXW01_WIDTH_PX) -> bytes:
+    """Pack a continuous-tone image for the MXW01's 4bpp grayscale mode.
+
+    Two pixels share a byte: the left pixel is in the high nibble, the right
+    pixel in the low nibble.  ``0`` is white and ``15`` is black, matching the
+    reverse-engineered CatPrinterBLE implementation.  Unlike the mono path,
+    this preserves the 16 gray levels instead of dithering them.
+    """
+    width_px = max(8, min(MXW01_WIDTH_PX, int(width_px) // 8 * 8))
+    img = image.convert("L")
+    if img.width > width_px:
+        height = max(1, round(img.height * width_px / img.width))
+        img = img.resize((width_px, height), Image.Resampling.LANCZOS)
+    elif img.width < width_px:
+        canvas = Image.new("L", (width_px, img.height), 255)
+        canvas.paste(img, (0, 0))
+        img = canvas
+
+    stride = width_px // 2
+    raw = img.tobytes()
+    height = img.height
+    out = bytearray(stride * height)
+    for y in range(height):
+        row = raw[y * width_px : (y + 1) * width_px]
+        base = y * stride
+        for x in range(0, width_px, 2):
+            high = (255 - row[x]) >> 4
+            low = (255 - row[x + 1]) >> 4
+            out[base + (x >> 1)] = (high << 4) | low
+    return bytes(out)
+
+
+def mxw01_grayscale_raster(
+    image: Image.Image,
+    *,
+    feed_dots: int = 0,
+    width_px: int = MXW01_WIDTH_PX,
+) -> tuple[bytes, int]:
+    """Return ``(pixel_data, total_rows)`` for 4bpp grayscale + paper feed."""
+    width_px = max(8, min(MXW01_WIDTH_PX, int(width_px) // 8 * 8))
+    data = mxw01_grayscale_data(image, width_px=width_px)
+    stride = width_px // 2
+    rows = len(data) // stride
+    feed = max(0, min(255, int(feed_dots)))
+    if feed:
+        data += bytes(stride * feed)
+    return data, rows + feed
 
 
 def parse_mxw01_status(payload: bytes) -> Mxw01Status | None:

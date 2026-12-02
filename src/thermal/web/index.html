@@ -4,16 +4,16 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Thermal / Agent Printer</title>
-    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/style.css?v=7" />
   </head>
   <body>
     <div class="app">
       <header class="topbar">
         <div class="brand">
           <span class="dot"></span>
-          <strong>THERMAL</strong>
+          <strong>Thermal</strong>
           <span class="slash">/</span>
-          <span>AGENT PRINTER</span>
+          <span>Agent Printer</span>
         </div>
         <div class="status-wrap">
           <span id="battery" class="battery"></span>
@@ -22,6 +22,8 @@
         </div>
       </header>
 
+      <p id="rendererWarning" class="message err global-warning" hidden></p>
+
       <main class="grid">
         <section class="composer" aria-label="Compose a print">
           <div class="section-head">
@@ -29,63 +31,184 @@
             <span>48 mm &middot; 203 dpi &middot; 384 px</span>
           </div>
 
-          <label>
-            Title
-            <input id="title" type="text" placeholder="Build complete" autocomplete="off" />
-          </label>
-
-          <label>
-            Message
-            <textarea id="message" placeholder="**Done.** The thing works.&#10;&#10;- tests pass&#10;- docs updated&#10;- shipped"></textarea>
-          </label>
-
-          <div class="row">
-            <label>
-              Style
-              <select id="style">
-                <option value="note">Note</option>
-                <option value="receipt">Receipt</option>
-                <option value="quote">Quote</option>
-                <option value="task">Task list</option>
-                <option value="sticker">Sticker</option>
-              </select>
-            </label>
-            <label>
-              QR / URL
-              <input id="qr" type="text" placeholder="https://..." autocomplete="off" />
-            </label>
+          <div class="tabs" role="tablist" aria-label="Composer sections">
+            <button type="button" class="tab active" role="tab" data-tab="content" aria-selected="true">Content</button>
+            <button type="button" class="tab" role="tab" data-tab="type" aria-selected="false">Type</button>
+            <button type="button" class="tab" role="tab" data-tab="draw" aria-selected="false">Draw</button>
           </div>
 
-          <div class="row">
+          <div id="panel-content" class="tab-panel active" role="tabpanel" aria-label="Content">
             <label>
-              Footer
-              <input id="footer" type="text" placeholder="optional small line" autocomplete="off" />
+              Title
+              <input id="title" type="text" placeholder="Build complete" autocomplete="off" />
             </label>
-            <div class="file-field">
-              <label class="field-label" for="image">Image</label>
-              <div class="file-row">
-                <input id="image" type="file" accept="image/*" />
-                <button id="clearImage" type="button" class="mini" hidden>Clear</button>
-              </div>
-            </div>
-          </div>
 
-          <div class="row three">
             <label>
-              Density <span id="densityVal" class="range-value">1</span>
-              <input id="density" type="range" min="0" max="2" step="1" value="1" />
+              Message
+              <textarea id="message" placeholder="**Done.** The thing works.&#10;&#10;- tests pass&#10;- docs updated&#10;- shipped"></textarea>
             </label>
-            <label>
-              Feed <span id="feedVal" class="range-value">80</span>
-              <input id="feed" type="range" min="0" max="200" step="10" value="80" />
-            </label>
-            <div>
-              <span class="field-label">Options</span>
-              <label class="check" style="margin-top: 8px">
-                <input id="labelMode" type="checkbox" />
-                Label mode
+
+            <div class="row">
+              <label>
+                Style
+                <select id="style">
+                  <option value="note">Note</option>
+                  <option value="receipt">Receipt</option>
+                  <option value="quote">Quote</option>
+                  <option value="task">Task list</option>
+                  <option value="sticker">Sticker</option>
+                </select>
+              </label>
+              <label>
+                QR / URL
+                <input id="qr" type="text" placeholder="https://..." autocomplete="off" />
               </label>
             </div>
+
+            <div class="row">
+              <label>
+                Footer
+                <input id="footer" type="text" placeholder="optional small line" autocomplete="off" />
+              </label>
+              <div class="file-field">
+                <label class="field-label" for="image">Image</label>
+                <div class="file-row">
+                  <input id="image" type="file" accept="image/*" />
+                  <button id="clearImage" type="button" class="mini" hidden>Clear</button>
+                </div>
+                <label class="check compact" style="margin-top: 8px">
+                  <input id="photoMode" type="checkbox" checked />
+                  Photo mode
+                </label>
+              </div>
+            </div>
+
+            <div class="row three">
+              <label>
+                Density <span id="densityVal" class="range-value">1</span>
+                <input id="density" type="range" min="0" max="2" step="1" value="1" />
+              </label>
+              <label>
+                Feed after print <span id="feedVal" class="range-value">80</span>
+                <input id="feed" type="range" min="0" max="200" step="10" value="80" />
+              </label>
+              <div>
+                <span class="field-label">Options</span>
+                <label class="check" style="margin-top: 8px">
+                  <input id="labelMode" type="checkbox" />
+                  Label mode
+                </label>
+                <label class="check" style="margin-top: 8px">
+                  <input id="autoFooter" type="checkbox" checked />
+                  Auto date/source
+                </label>
+              </div>
+            </div>
+            <p class="hint">Auto date/source adds the timestamp and print source. Photo mode uses the printer's 4-bit grayscale for smoother images. Density and feed are printer hardware settings.</p>
+          </div>
+
+          <div id="panel-type" class="tab-panel" role="tabpanel" aria-label="Typography">
+            <label>
+              Font family
+              <select id="fontFamily">
+                <option value="">Default for style</option>
+              </select>
+            </label>
+            <div class="font-tools">
+              <button id="refreshFonts" type="button" class="mini ghost">Reload fonts</button>
+              <button id="uploadFontBtn" type="button" class="mini secondary">Add font file&hellip;</button>
+              <input id="fontUpload" type="file" accept=".ttf,.otf,.ttc,.otc" hidden />
+            </div>
+            <span class="field-label" style="margin-top: 14px">Print font sample</span>
+            <div id="fontPreview" class="font-preview">Aa Bb Cc &middot; 123</div>
+
+            <div class="row">
+              <label>
+                Size <span id="fontSizeVal" class="range-value">24 px</span>
+                <input id="fontSize" type="range" min="8" max="48" step="1" value="24" />
+              </label>
+              <label>
+                Weight
+                <select id="fontWeight">
+                  <option value="300">Light &middot; 300</option>
+                  <option value="400" selected>Regular &middot; 400</option>
+                  <option value="500">Medium &middot; 500</option>
+                  <option value="600">Semibold &middot; 600</option>
+                  <option value="700">Bold &middot; 700</option>
+                  <option value="900">Black &middot; 900</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="row">
+              <label>
+                Letter spacing <span id="letterSpacingVal" class="range-value">0 px</span>
+                <input id="letterSpacing" type="range" min="-2" max="10" step="1" value="0" />
+              </label>
+              <label>
+                Line spacing <span id="lineSpacingVal" class="range-value">1.00&times;</span>
+                <input id="lineSpacing" type="range" min="0.8" max="2" step="0.05" value="1" />
+              </label>
+            </div>
+
+            <label>
+              Alignment
+              <select id="textAlign">
+                <option value="left">Left</option>
+                <option value="center">Center</option>
+                <option value="right">Right</option>
+              </select>
+            </label>
+
+            <div>
+              <span class="field-label">Print orientation</span>
+              <div id="orientationControl" class="segmented" role="group" aria-label="Print orientation">
+                <button type="button" data-value="horizontal" class="active">Horizontal</button>
+                <button type="button" data-value="vertical">Vertical</button>
+              </div>
+              <p class="hint">Vertical rotates the whole print 90&deg; so it runs along the paper feed. Long prints are scaled to fit the 384 px head.</p>
+            </div>
+
+            <p class="hint">Inline markup still works: **bold**, *italic*, ++underline++, ~~strike~~, `code`.</p>
+          </div>
+
+          <div id="panel-draw" class="tab-panel" role="tabpanel" aria-label="Drawing">
+            <div class="tool-grid" id="drawTools">
+              <button type="button" class="tool active" data-tool="pen">Pen</button>
+              <button type="button" class="tool" data-tool="line">Line</button>
+              <button type="button" class="tool" data-tool="arrow">Arrow</button>
+              <button type="button" class="tool" data-tool="rect">Rect</button>
+              <button type="button" class="tool" data-tool="ellipse">Ellipse</button>
+              <button type="button" class="tool" data-tool="triangle">Triangle</button>
+              <button type="button" class="tool" data-tool="text">Text</button>
+            </div>
+
+            <div class="row">
+              <label>
+                Stroke <span id="strokeVal" class="range-value">2 px</span>
+                <input id="strokeWidth" type="range" min="1" max="12" step="1" value="2" />
+              </label>
+              <label>
+                Label size <span id="drawTextSizeVal" class="range-value">16 px</span>
+                <input id="drawTextSize" type="range" min="8" max="48" step="1" value="16" />
+              </label>
+            </div>
+
+            <label class="draw-room">
+              Drawing room <span id="drawRoomVal" class="range-value">640 px</span>
+              <input id="drawRoom" type="range" min="320" max="1600" step="40" value="640" />
+            </label>
+
+            <label class="check compact"><input id="fillShape" type="checkbox" /> Fill closed shapes</label>
+
+            <div class="row draw-actions">
+              <button id="undoDraw" type="button" class="secondary">Undo</button>
+              <button id="redoDraw" type="button" class="ghost">Redo</button>
+              <button id="clearDraw" type="button" class="ghost">Clear</button>
+            </div>
+
+            <p class="hint">Draw directly on the paper. Shapes appear in black, exactly as they will print. Drawing room extends the editing page, and the print crops to your ink when you leave Draw mode.</p>
+            <p id="drawCount" class="hint"></p>
           </div>
 
           <div class="actions">
@@ -99,12 +222,19 @@
         <section class="preview-panel" aria-label="Print preview">
           <div class="section-head">
             <h1>Preview</h1>
-            <span id="previewMeta">waiting</span>
+            <div class="preview-head-actions">
+              <span id="previewMeta">waiting</span>
+              <button id="drawModeBtn" type="button" class="mini ghost">Draw</button>
+            </div>
           </div>
           <div class="paper-wrap">
             <div class="paper">
-              <img id="preview" alt="Thermal print preview" hidden />
-              <div id="previewEmpty" class="empty">Your receipt will appear here.</div>
+              <div class="paper-surface">
+                <img id="preview" alt="Thermal print preview" hidden />
+                <canvas id="drawCanvas" aria-label="Drawing layer" hidden></canvas>
+                <div id="previewEmpty" class="empty">Your print will appear here.</div>
+              </div>
+              <div id="feedStrip" class="feed-strip" hidden></div>
             </div>
           </div>
           <div class="preview-meta">
@@ -144,6 +274,6 @@
       </section>
     </div>
 
-    <script src="/app.js"></script>
+    <script src="/app.js?v=7"></script>
   </body>
 </html>

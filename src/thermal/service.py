@@ -4,26 +4,48 @@ import asyncio
 import base64
 import io
 import logging
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from PIL import Image
+from PIL import Image, ImageFont
 from pydantic import BaseModel, Field
 
 from . import __version__
 from .config import CONFIG_PATH, DATA_DIR, Config
 from .printer import PrinterManager
-from .render import STYLES, PrintRequest
+from .render import STYLES, PrintRequest, TextStyle
 from .transports import TransportError
 
 log = logging.getLogger("thermal")
 
 WEB_DIR = Path(__file__).parent / "web"
+
+# Bump this when the web client depends on new renderer fields.  The browser
+# uses it to warn when it is talking to an older, already-running daemon.
+RENDER_FEATURES = [
+    "fonts",
+    "typography",
+    "orientation",
+    "drawings",
+    "min_height",
+    "auto_footer",
+    "photo_mode",
+]
+
+
+class DrawingShape(BaseModel):
+    tool: Literal["pen", "line", "arrow", "rect", "ellipse", "triangle", "text"] = "pen"
+    points: list[tuple[float, float]] = Field(default_factory=list, max_length=6000)
+    stroke_width: float = Field(default=2.0, ge=0.5, le=24.0)
+    fill: bool = False
+    text: str | None = Field(default=None, max_length=200)
+    font_size: float = Field(default=16.0, ge=6.0, le=72.0)
 
 
 class PrintPayload(BaseModel):
@@ -40,6 +62,21 @@ class PrintPayload(BaseModel):
     feed_dots: int | None = Field(default=None, ge=0, le=255)
     label_mode: bool | None = None
     source: str | None = Field(default="web", max_length=100)
+    auto_footer: bool = True
+    photo_mode: bool = True
+
+    orientation: Literal["horizontal", "vertical"] = "horizontal"
+    font_family: str | None = Field(default=None, max_length=200)
+    font_size: int = Field(default=16, ge=8, le=48)
+    font_weight: int = Field(default=400, ge=100, le=950)
+    font_italic: bool = False
+    font_underline: bool = False
+    font_uppercase: bool = False
+    text_align: Literal["left", "center", "right"] = "left"
+    letter_spacing: float = Field(default=0.0, ge=-4.0, le=20.0)
+    line_spacing: float = Field(default=1.0, ge=0.6, le=2.5)
+    drawings: list[DrawingShape] = Field(default_factory=list, max_length=250)
+    min_height: int = Field(default=0, ge=0, le=6000)
 
 
 class ConnectPayload(BaseModel):
@@ -101,6 +138,22 @@ def _request_from_payload(payload: PrintPayload, config: Config) -> PrintRequest
         feed_dots=config.feed_dots if payload.feed_dots is None else payload.feed_dots,
         label_mode=config.label_mode if payload.label_mode is None else payload.label_mode,
         source=payload.source,
+        auto_footer=payload.auto_footer,
+        photo_mode=payload.photo_mode,
+        orientation=payload.orientation,
+        text=TextStyle(
+            family=payload.font_family or None,
+            size=payload.font_size,
+            weight=payload.font_weight,
+            italic=payload.font_italic,
+            underline=payload.font_underline,
+            uppercase=payload.font_uppercase,
+            letter_spacing=payload.letter_spacing,
+            line_spacing=payload.line_spacing,
+            align=payload.text_align,
+        ),
+        drawings=[shape.model_dump() for shape in payload.drawings],
+        min_height=payload.min_height,
     )
 
 
@@ -114,11 +167,18 @@ def create_app(
     if mock:
         cfg.transport = "mock"
     if data_dir:
-        # HistoryStore reads from the module constant; override for tests.
+        # HistoryStore and the font catalog read from module constants; point
+        # them at the test/temporary directory.
+        import thermal.fonts as fonts_module
         import thermal.history as history_module
+        import thermal.transports.mock as mock_module
 
         history_module.DATA_DIR = data_dir
+        fonts_module.DATA_DIR = data_dir
+        mock_module.DATA_DIR = data_dir
+        fonts_module.clear_catalog_cache()
 
+    font_dir = (data_dir or DATA_DIR) / "fonts"
     manager = PrinterManager(cfg)
 
     @asynccontextmanager
@@ -171,7 +231,12 @@ def create_app(
 
     @app.get("/api/health")
     async def health() -> dict[str, Any]:
-        return {"ok": True, "version": __version__, "mock": cfg.transport == "mock"}
+        return {
+            "ok": True,
+            "version": __version__,
+            "mock": cfg.transport == "mock",
+            "features": RENDER_FEATURES,
+        }
 
     @app.get("/api/status")
     async def status(refresh: bool = False) -> dict[str, Any]:
@@ -212,6 +277,7 @@ def create_app(
             "data_dir": str(DATA_DIR),
             "styles": list(STYLES),
             "version": __version__,
+            "features": RENDER_FEATURES,
         }
 
     @app.patch("/api/config")
@@ -241,6 +307,9 @@ def create_app(
             headers={
                 "X-Print-Width": str(rendered.width),
                 "X-Print-Height": str(rendered.height),
+                "X-Print-Density": str(request.density),
+                "X-Print-Feed": str(request.feed_dots),
+                "X-Print-Mode": "photo" if rendered.image.mode != "1" else "mono",
                 "Cache-Control": "no-store",
             },
         )
@@ -317,6 +386,61 @@ def create_app(
                     "footer": "",
                 },
             ],
+        }
+
+    @app.get("/api/fonts")
+    def fonts() -> dict[str, Any]:
+        from .fonts import get_catalog
+
+        catalog = get_catalog((str(font_dir),))
+        families = catalog.payload()
+        return {
+            "families": families,
+            "count": len(families),
+            "defaults": [
+                {"name": "", "label": "Default for style"},
+            ],
+        }
+
+    @app.post("/api/fonts/upload")
+    async def upload_font(file: Annotated[UploadFile, File()]) -> dict[str, Any]:
+        from .fonts import clear_catalog_cache
+
+        original = Path(file.filename or "font.ttf")
+        suffix = original.suffix.lower()
+        if suffix not in {".ttf", ".otf", ".ttc", ".otc"}:
+            raise HTTPException(
+                status_code=422,
+                detail="Font must be a .ttf, .otf, .ttc, or .otc file",
+            )
+        data = await file.read()
+        if not data:
+            raise HTTPException(status_code=422, detail="Font file is empty")
+        if len(data) > 25 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Font file is larger than 25 MB")
+        try:
+            probe = ImageFont.truetype(io.BytesIO(data), 12)
+            family, _style = probe.getname()
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"Could not read font: {exc}") from exc
+
+        try:
+            font_dir.mkdir(parents=True, exist_ok=True)
+            stem = re.sub(r"[^A-Za-z0-9._-]+", "-", original.stem).strip("-") or "font"
+            target = font_dir / f"{stem}{suffix}"
+            counter = 1
+            while target.exists():
+                target = font_dir / f"{stem}-{counter}{suffix}"
+                counter += 1
+            target.write_bytes(data)
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Could not save font: {exc}") from exc
+
+        clear_catalog_cache()
+        return {
+            "ok": True,
+            "family": (family or stem).strip(),
+            "file": target.name,
         }
 
     if WEB_DIR.exists():

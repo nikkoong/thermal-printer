@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import io
+import math
 import re
 import unicodedata
 from collections.abc import Iterable, Sequence
@@ -11,7 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 import qrcode
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
 Style = Literal["note", "receipt", "quote", "sticker", "task"]
 
@@ -40,6 +41,21 @@ SYMBOL_MAP = {
 
 
 @dataclass
+class TextStyle:
+    """Document-wide typography, applied on top of each layout's defaults."""
+
+    family: str | None = None
+    size: int = 16
+    weight: int = 400
+    italic: bool = False
+    underline: bool = False
+    uppercase: bool = False
+    letter_spacing: float = 0.0
+    line_spacing: float = 1.0
+    align: Literal["left", "center", "right"] = "left"
+
+
+@dataclass
 class PrintRequest:
     message: str = ""
     title: str | None = None
@@ -53,6 +69,12 @@ class PrintRequest:
     feed_dots: int = 80
     label_mode: bool = False
     source: str | None = None
+    auto_footer: bool = True
+    photo_mode: bool = True
+    orientation: Literal["horizontal", "vertical"] = "horizontal"
+    text: TextStyle = field(default_factory=TextStyle)
+    drawings: list[dict[str, object]] = field(default_factory=list)
+    min_height: int = 0
 
 
 @dataclass
@@ -121,6 +143,24 @@ _FONT_CANDIDATES: dict[str, list[str]] = {
         "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
     ],
+    "mono_bold": [
+        "/System/Library/Fonts/Supplemental/Courier New Bold.ttf",
+        "C:/Windows/Fonts/consolab.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf",
+    ],
+    "mono_italic": [
+        "/System/Library/Fonts/Supplemental/Courier New Italic.ttf",
+        "C:/Windows/Fonts/consolai.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Oblique.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Italic.ttf",
+    ],
+    "mono_bolditalic": [
+        "/System/Library/Fonts/Supplemental/Courier New Bold Italic.ttf",
+        "C:/Windows/Fonts/consolaz.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-BoldOblique.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-BoldItalic.ttf",
+    ],
     "serif": [
         "/System/Library/Fonts/Supplemental/Georgia.ttf",
         "/System/Library/Fonts/Supplemental/Times New Roman.ttf",
@@ -142,6 +182,13 @@ _FONT_CANDIDATES: dict[str, list[str]] = {
         "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Italic.ttf",
         "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
     ],
+    "serif_bolditalic": [
+        "/System/Library/Fonts/Supplemental/Georgia Bold Italic.ttf",
+        "/System/Library/Fonts/Supplemental/Times New Roman Bold Italic.ttf",
+        "C:/Windows/Fonts/georgiaz.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSerif-BoldItalic.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSerif-BoldItalic.ttf",
+    ],
 }
 
 _ROLE_FALLBACK = {
@@ -150,9 +197,13 @@ _ROLE_FALLBACK = {
     "sans_italic": "sans",
     "sans_bolditalic": "sans_bold",
     "mono": "sans",
+    "mono_bold": "mono",
+    "mono_italic": "mono",
+    "mono_bolditalic": "mono_bold",
     "serif": "sans",
     "serif_bold": "sans_bold",
     "serif_italic": "sans_italic",
+    "serif_bolditalic": "serif_bold",
 }
 
 
@@ -163,31 +214,143 @@ def _first_existing(paths: Iterable[str]) -> str | None:
     return None
 
 
+@dataclass(frozen=True)
+class _ResolvedFont:
+    font: ImageFont.ImageFont
+    weight: int
+    italic: bool
+    path: str | None = None
+
+
+def _family_key(role: str) -> str:
+    if role == "code" or role.startswith("mono"):
+        return "mono"
+    if role.startswith("serif"):
+        return "serif"
+    return "sans"
+
+
 class FontBook:
-    def __init__(self) -> None:
+    def __init__(self, text: TextStyle | None = None) -> None:
+        self.text = text or TextStyle()
         self._paths = {role: _first_existing(paths) for role, paths in _FONT_CANDIDATES.items()}
-        self._cache: dict[tuple[str, int], ImageFont.ImageFont] = {}
+        self._catalog = None
+        self._cache: dict[tuple[object, ...], _ResolvedFont] = {}
 
-    def get(self, role: str, size: int) -> ImageFont.ImageFont:
-        size = max(6, int(size))
-        key = (role, size)
-        if key in self._cache:
-            return self._cache[key]
+    @property
+    def scale(self) -> float:
+        return max(0.6, min(3.0, float(self.text.size) / 16.0))
 
-        path = self._paths.get(role) or self._paths.get(_ROLE_FALLBACK.get(role, "sans"))
+    def scaled(self, size: float) -> int:
+        return max(6, int(round(float(size) * self.scale)))
+
+    def line_step(self, px: float, *, scale: bool = True) -> int:
+        factor = self.scale if scale else 1.0
+        spacing = max(0.6, min(2.5, float(self.text.line_spacing)))
+        return max(1, int(round(float(px) * factor * spacing)))
+
+    def _get_catalog(self):
+        if self._catalog is None:
+            from .fonts import get_catalog
+
+            self._catalog = get_catalog()
+        return self._catalog
+
+    def _default_key(self, family: str, weight: int, italic: bool) -> str:
+        if italic and weight >= 600:
+            key = f"{family}_bolditalic"
+            if key in self._paths:
+                return key
+            key = f"{family}_bold" if f"{family}_bold" in self._paths else f"{family}_italic"
+            return key
+        if italic:
+            key = f"{family}_italic"
+            return key if key in self._paths else family
+        if weight >= 600:
+            return f"{family}_bold" if f"{family}_bold" in self._paths else family
+        return family
+
+    def resolve(
+        self,
+        role: str,
+        size: float,
+        *,
+        weight: int | None = None,
+        italic: bool | None = None,
+        scale: bool = True,
+        force_mono: bool = False,
+    ) -> _ResolvedFont:
+        role_weight = 700 if "bold" in role else 400
+        role_italic = "italic" in role
+        desired_weight = max(100, min(950, int(weight if weight is not None else role_weight)))
+        desired_italic = bool(italic if italic is not None else role_italic)
+        pixel_size = self.scaled(size) if scale else max(6, int(round(size)))
+        family = _family_key(role)
+        custom = None if (force_mono or role == "code") else (self.text.family or None)
+
+        key = (role, pixel_size, desired_weight, desired_italic, scale, family, custom)
+        cached = self._cache.get(key)
+        if cached is not None:
+            return cached
+
+        path: str | None = None
+        index = 0
+        actual_weight = 400
+        actual_italic = desired_italic
+        if custom:
+            variant = self._get_catalog().match(custom, desired_weight, desired_italic)
+            if variant is not None:
+                path = variant.path
+                index = variant.index
+                actual_weight = variant.weight
+                actual_italic = variant.italic
+
+        if not path:
+            fallback_key = self._default_key(family, desired_weight, desired_italic)
+            path = self._paths.get(fallback_key) or self._paths.get(
+                _ROLE_FALLBACK.get(fallback_key, "sans")
+            )
+            actual_weight = 700 if "bold" in fallback_key else 400
+            actual_italic = "italic" in fallback_key
+            index = 0
+
         font: ImageFont.ImageFont | None = None
         if path:
             try:
-                font = ImageFont.truetype(path, size)
-            except OSError:
+                font = ImageFont.truetype(path, pixel_size, index=index)
+            except (OSError, ValueError):
                 font = None
         if font is None:
             try:
-                font = ImageFont.load_default(size=size)
+                font = ImageFont.load_default(size=pixel_size)
             except TypeError:  # Pillow < 10.1
                 font = ImageFont.load_default()
-        self._cache[key] = font
-        return font
+            actual_weight = 400
+
+        resolved = _ResolvedFont(
+            font=font, weight=actual_weight, italic=actual_italic, path=path
+        )
+        self._cache[key] = resolved
+        return resolved
+
+    def get(
+        self,
+        role: str,
+        size: float,
+        *,
+        weight: int | None = None,
+        italic: bool | None = None,
+        scale: bool = True,
+        force_mono: bool = False,
+    ) -> ImageFont.ImageFont:
+        return self.resolve(
+            role,
+            size,
+            weight=weight,
+            italic=italic,
+            scale=scale,
+            force_mono=force_mono,
+        ).font
 
 
 # ---------------------------------------------------------------------------
@@ -195,7 +358,7 @@ class FontBook:
 
 
 _TOKEN_RE = re.compile(
-    r"(\*\*.+?\*\*|__.+?__|`[^`\n]+`|\*[^*\n]+?\*|_[^_\n]+?_)",
+    r"(\*\*.+?\*\*|__.+?__|`[^`\n]+`|\+\+.+?\+\+|~~.+?~~|\*[^*\n]+?\*|_[^_\n]+?_)",
     re.DOTALL,
 )
 
@@ -209,11 +372,12 @@ def sanitize_text(text: str) -> str:
 
 def strip_inline_markup(text: str) -> str:
     """Remove markdown that cannot be represented by a single font run."""
+    text = re.sub(r"<u>(.+?)</u>", r"++\1++", text, flags=re.IGNORECASE | re.DOTALL)
+    text = re.sub(r"<ins>(.+?)</ins>", r"++\1++", text, flags=re.IGNORECASE | re.DOTALL)
     text = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"\1", text)
     text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
     text = re.sub(r"<((?:https?|mailto):[^>]+)>", r"\1", text)
     text = re.sub(r"<[^>]+>", "", text)
-    text = re.sub(r"~~(.+?)~~", r"\1", text)
     text = re.sub(r"\\([\\`*_{}\[\]()#+\-.!])", r"\1", text)
     return text
 
@@ -231,6 +395,10 @@ def parse_inline(text: str) -> list[tuple[str, str]]:
             out.append((token[2:-2], "bold"))
         elif token.startswith("`"):
             out.append((token[1:-1], "code"))
+        elif token.startswith("++"):
+            out.append((token[2:-2], "underline"))
+        elif token.startswith("~~"):
+            out.append((token[2:-2], "strike"))
         else:
             out.append((token[1:-1], "italic"))
         pos = match.end()
@@ -252,6 +420,10 @@ def parse_inline(text: str) -> list[tuple[str, str]]:
 class _Run:
     text: str
     font: ImageFont.ImageFont
+    underline: bool = False
+    strike: bool = False
+    letter_spacing: float = 0.0
+    fake_bold: bool = False
 
 
 def _measure(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont) -> float:
@@ -263,6 +435,19 @@ def _measure(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont) ->
         return float(len(text) * max(1, getattr(font, "size", 8)) * 0.55)
 
 
+def _measure_run(draw: ImageDraw.ImageDraw, run: _Run) -> float:
+    if not run.text:
+        return 0.0
+    if run.letter_spacing:
+        try:
+            return sum(_measure(draw, char, run.font) for char in run.text) + (
+                run.letter_spacing * max(0, len(run.text) - 1)
+            )
+        except Exception:
+            pass
+    return _measure(draw, run.text, run.font)
+
+
 def _ascent(font: ImageFont.ImageFont) -> int:
     """Font-constant ascent, so words do not shift based on their glyphs."""
     try:
@@ -270,6 +455,17 @@ def _ascent(font: ImageFont.ImageFont) -> int:
         return int(ascent)
     except Exception:
         return int(max(1, getattr(font, "size", 8)) * 0.9)
+
+
+def _slice_run(run: _Run, text: str) -> _Run:
+    return _Run(
+        text,
+        run.font,
+        underline=run.underline,
+        strike=run.strike,
+        letter_spacing=run.letter_spacing,
+        fake_bold=run.fake_bold,
+    )
 
 
 def _runs_for(
@@ -281,23 +477,54 @@ def _runs_for(
     heading: bool = False,
 ) -> list[_Run]:
     styles = parse_inline(text)
+    base_role = "sans"
+    if base.startswith("serif"):
+        base_role = "serif"
+    elif base.startswith("mono"):
+        base_role = "mono"
+
+    base_weight = max(700, book.text.weight) if heading else book.text.weight
     runs: list[_Run] = []
     for segment, style in styles:
         if not segment:
             continue
+        role = base_role
+        weight = base_weight
+        italic = book.text.italic
+        underline = book.text.underline
+        strike = False
+        spacing = book.text.letter_spacing * book.scale if style != "code" else 0.0
         if style == "code":
-            role = "mono"
-        elif heading:
-            role = "sans_bold" if base not in {"serif", "serif_bold"} else "serif_bold"
+            role = "code"
+            weight = 400
+            italic = False
+            spacing = 0.0
         elif style == "bold":
-            role = "serif_bold" if base.startswith("serif") else "sans_bold"
-        elif style == "italic":
-            role = "serif_italic" if base.startswith("serif") else "sans_italic"
+            weight = max(700, base_weight)
         elif style == "bolditalic":
-            role = "serif_bold" if base.startswith("serif") else "sans_bolditalic"
-        else:
-            role = base
-        runs.append(_Run(segment, book.get(role, size)))
+            weight = max(700, base_weight)
+            italic = True
+        elif style == "italic":
+            italic = True
+        elif style == "underline":
+            underline = True
+        elif style == "strike":
+            strike = True
+
+        if book.text.uppercase and style != "code":
+            segment = segment.upper()
+
+        resolved = book.resolve(role, size, weight=weight, italic=italic)
+        runs.append(
+            _Run(
+                segment,
+                resolved.font,
+                underline=underline,
+                strike=strike,
+                letter_spacing=spacing,
+                fake_bold=(weight - resolved.weight) >= 150 and weight >= 600,
+            )
+        )
     return runs
 
 
@@ -326,14 +553,16 @@ def _layout_runs(
                 need_space = True
                 continue
 
-            word_w = _measure(draw, token, run.font)
-            space_w = _measure(draw, " ", run.font) if (line and need_space) else 0.0
+            word = _slice_run(run, token)
+            word_w = _measure_run(draw, word)
+            space = _slice_run(run, " ")
+            space_w = _measure_run(draw, space) if (line and need_space) else 0.0
 
             if word_w <= max_width and width + space_w + word_w <= max_width:
                 if space_w:
-                    line.append(_Run(" ", run.font))
+                    line.append(space)
                     width += space_w
-                line.append(_Run(token, run.font))
+                line.append(word)
                 width += word_w
                 need_space = False
                 continue
@@ -343,17 +572,18 @@ def _layout_runs(
                 space_w = 0.0
 
             if word_w <= max_width:
-                line.append(_Run(token, run.font))
+                line.append(word)
                 width = word_w
                 need_space = False
                 continue
 
             # Extremely long token: break it by character.
             for char in token:
-                char_w = _measure(draw, char, run.font)
+                piece = _slice_run(run, char)
+                char_w = _measure_run(draw, piece)
                 if line and width + char_w > max_width:
                     flush()
-                line.append(_Run(char, run.font))
+                line.append(piece)
                 width += char_w
             need_space = False
 
@@ -362,10 +592,19 @@ def _layout_runs(
 
 
 class Canvas:
-    def __init__(self, width: int = 384, margin: int = 18, max_height: int = 8000) -> None:
+    def __init__(
+        self,
+        width: int = 384,
+        margin: int = 18,
+        max_height: int = 8000,
+        book: FontBook | None = None,
+        photo_mode: bool = False,
+    ) -> None:
         self.width = width
         self.margin = margin
         self.max_height = max_height
+        self.book = book or FontBook()
+        self.photo_mode = photo_mode
         self.image = Image.new("L", (width, min(max_height, 2400)), 255)
         self.draw = ImageDraw.Draw(self.image)
         self.y = margin
@@ -419,13 +658,43 @@ class Canvas:
         fill: int = 0,
         anchor: str = "la",
         baseline: int | None = None,
+        letter_spacing: float = 0.0,
+        stroke_width: int = 0,
     ) -> None:
         if not text:
             return
         self._ensure(int(getattr(font, "size", 10) * 1.8))
         y = self.y if baseline is None else baseline
+        if letter_spacing:
+            cursor = x
+            characters = list(text)
+            for index, char in enumerate(characters):
+                try:
+                    self.draw.text(
+                        (cursor, y),
+                        char,
+                        font=font,
+                        fill=fill,
+                        anchor=anchor,
+                        stroke_width=stroke_width,
+                        stroke_fill=fill,
+                    )
+                except (ValueError, TypeError):
+                    self.draw.text((cursor, y), char, font=font, fill=fill)
+                cursor += _measure(self.draw, char, font)
+                if index < len(characters) - 1:
+                    cursor += letter_spacing
+            return
         try:
-            self.draw.text((x, y), text, font=font, fill=fill, anchor=anchor)
+            self.draw.text(
+                (x, y),
+                text,
+                font=font,
+                fill=fill,
+                anchor=anchor,
+                stroke_width=stroke_width,
+                stroke_fill=fill,
+            )
         except (ValueError, TypeError):
             self.draw.text((x, y), text, font=font, fill=fill)
 
@@ -450,25 +719,57 @@ def _draw_runs(
     center: bool = False,
     space_after: int = 0,
 ) -> None:
+    book = canvas.book
     x = canvas.margin if x is None else x
     max_width = (canvas.right - x) if max_width is None else max_width
+    align = "center" if center else book.text.align
     lines = _layout_runs(canvas.draw, runs, max_width)
+    underline_width = max(1, int(round(1.2 * book.scale)))
+    stroke_width = max(1, int(round(book.scale)))
     for line in lines:
         while line and line[-1].text.isspace():
             line.pop()
         if not line:
             continue
-        total = sum(_measure(canvas.draw, run.text, run.font) for run in line)
-        cursor = x + max(0, int((max_width - total) / 2)) if center else x
+        total = sum(_measure_run(canvas.draw, run) for run in line)
+        if align == "center":
+            cursor = x + max(0, int((max_width - total) / 2))
+        elif align == "right":
+            cursor = x + max(0, int(max_width - total))
+        else:
+            cursor = x
         # Draw every run on one shared baseline.  Anchoring each word by its
         # own glyph bounds makes words without ascenders sit higher than their
         # neighbours.
         baseline = canvas.y + max(_ascent(run.font) for run in line)
         for run in line:
-            canvas.text(cursor, run.text, run.font, anchor="ls", baseline=baseline)
-            cursor += _measure(canvas.draw, run.text, run.font)
-        canvas.y += line_height
-    canvas.y += space_after
+            run_width = _measure_run(canvas.draw, run)
+            canvas.text(
+                cursor,
+                run.text,
+                run.font,
+                anchor="ls",
+                baseline=baseline,
+                letter_spacing=run.letter_spacing,
+                stroke_width=stroke_width if run.fake_bold else 0,
+            )
+            if run.underline:
+                canvas.draw.line(
+                    (cursor, baseline + max(2, int(round(2 * book.scale))),
+                     cursor + run_width, baseline + max(2, int(round(2 * book.scale)))),
+                    fill=0,
+                    width=underline_width,
+                )
+            if run.strike:
+                strike_y = baseline - max(2, int(round(_ascent(run.font) * 0.32)))
+                canvas.draw.line(
+                    (cursor, strike_y, cursor + run_width, strike_y),
+                    fill=0,
+                    width=underline_width,
+                )
+            cursor += run_width
+        canvas.y += book.line_step(line_height)
+    canvas.y += int(round(space_after * book.scale))
 
 
 def _wrap_plain(
@@ -621,35 +922,44 @@ def _draw_bullet(canvas: Canvas, text: str, book: FontBook, number: str | None =
     marker = f"{number}." if number else "-"
     font = book.get("sans", 16)
     canvas.text(canvas.margin, marker, font)
+    offset = int(round(18 * book.scale))
     _draw_runs(
         canvas,
         _runs_for(text, book, 16),
-        x=canvas.margin + 18,
-        max_width=canvas.content_width - 18,
+        x=canvas.margin + offset,
+        max_width=canvas.content_width - offset,
         line_height=22,
         space_after=3,
     )
 
 
 def _draw_task_item(canvas: Canvas, checked: bool, text: str, book: FontBook, size: int = 16) -> None:
-    box = 12
-    top = canvas.y + 4
+    box = max(8, int(round(12 * book.scale)))
+    top = canvas.y + max(2, int(round(4 * book.scale)))
     canvas._ensure(box + 6)
     canvas.draw.rectangle(
         (canvas.margin, top, canvas.margin + box, top + box), outline=0, width=1
     )
     if checked:
+        stroke = max(1, int(round(2 * book.scale)))
         canvas.draw.line(
-            (canvas.margin + 2, top + 6, canvas.margin + 5, top + 10), fill=0, width=2
+            (canvas.margin + box * 0.17, top + box * 0.5,
+             canvas.margin + box * 0.42, top + box * 0.83),
+            fill=0,
+            width=stroke,
         )
         canvas.draw.line(
-            (canvas.margin + 5, top + 10, canvas.margin + 10, top + 2), fill=0, width=2
+            (canvas.margin + box * 0.42, top + box * 0.83,
+             canvas.margin + box * 0.85, top + box * 0.17),
+            fill=0,
+            width=stroke,
         )
+    offset = max(14, int(round(20 * book.scale)))
     _draw_runs(
         canvas,
         _runs_for(text, book, size),
-        x=canvas.margin + 20,
-        max_width=canvas.content_width - 20,
+        x=canvas.margin + offset,
+        max_width=canvas.content_width - offset,
         line_height=size + 8,
         space_after=5,
     )
@@ -673,12 +983,12 @@ def _draw_code(canvas: Canvas, text: str, book: FontBook) -> None:
     canvas.gap(3)
     canvas.dashed_rule()
     canvas.gap(5)
-    font = book.get("mono", 13)
+    font = book.get("code", 13)
     for line in text.split("\n"):
         wrapped = _wrap_plain(canvas.draw, line, font, canvas.content_width - 8) if line else [""]
         for piece in wrapped:
             canvas.text(canvas.margin + 8, piece, font)
-            canvas.y += 17
+            canvas.y += book.line_step(17)
     canvas.gap(4)
     canvas.dashed_rule()
     canvas.gap(6)
@@ -710,16 +1020,16 @@ def _draw_qr(canvas: Canvas, data: str, book: FontBook) -> None:
     canvas.gap(8)
     x = (canvas.width - img.width) // 2
     canvas.paste(img, x)
-    caption_font = book.get("mono", 9)
+    caption_font = book.get("code", 9)
     for line in _wrap_plain(canvas.draw, data, caption_font, canvas.content_width)[:2]:
         w = _measure(canvas.draw, line, caption_font)
         canvas.text(int((canvas.width - w) / 2), line, caption_font)
-        canvas.y += 11
+        canvas.y += book.line_step(11)
     canvas.gap(4)
 
 
 def _draw_image(canvas: Canvas, image: Image.Image, *, invert: bool = False) -> None:
-    prepared = prepare_image(image, canvas.content_width, invert=invert)
+    prepared = prepare_image(image, canvas.content_width, invert=invert, photo=canvas.photo_mode)
     canvas.gap(8)
     canvas.paste(prepared, (canvas.width - prepared.width) // 2)
     canvas.gap(4)
@@ -729,23 +1039,27 @@ def _draw_footer(canvas: Canvas, request: PrintRequest, book: FontBook, *, compa
     if request.footer == "":
         return
     custom = (request.footer or "").strip()
-    if not custom and compact:
+    show_stamp = bool(request.auto_footer)
+    if not custom and (compact or not show_stamp):
         return
     canvas.gap(7)
     canvas.dashed_rule()
     canvas.gap(4)
-    small = book.get("sans", 9)
+    small = book.get("sans", 9, weight=book.text.weight, italic=book.text.italic)
     if custom:
         for line in custom.split("\n"):
             for wrapped in _wrap_plain(canvas.draw, line, small, canvas.content_width):
                 canvas.text(canvas.margin, wrapped, small)
-                canvas.y += 11
-    stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    source = f" via {request.source}" if request.source else ""
-    footer_line = f"{stamp}{source}"
-    w = _measure(canvas.draw, footer_line, small)
-    canvas.text(canvas.right - int(w), footer_line, small)
-    canvas.y += 11
+                canvas.y += book.line_step(11)
+    if show_stamp:
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+        source = f" via {request.source}" if request.source else ""
+        footer_line = f"{stamp}{source}"
+        if book.text.uppercase:
+            footer_line = footer_line.upper()
+        w = _measure(canvas.draw, footer_line, small)
+        canvas.text(canvas.right - int(w), footer_line, small)
+        canvas.y += book.line_step(11)
 
 
 # ---------------------------------------------------------------------------
@@ -814,7 +1128,7 @@ def _render_receipt(canvas: Canvas, request: PrintRequest, book: FontBook, block
     canvas.dashed_rule()
     canvas.gap(6)
 
-    mono = book.get("mono", 14)
+    mono = book.get("mono", 14, weight=book.text.weight, italic=book.text.italic)
     for kind, value in blocks:
         if kind == "blank":
             canvas.gap(5)
@@ -880,12 +1194,30 @@ def _draw_receipt_line(
 ) -> None:
     """Two-column layout when a line has 2+ spaces between item and amount."""
     match = re.match(r"^(.*?)\s{2,}(\S.*)$", line)
-    if match and _measure(canvas.draw, line, font) <= canvas.content_width:
+    spacing = book.text.letter_spacing * book.scale
+
+    def width_of(text: str) -> float:
+        measured = _measure(canvas.draw, text, font)
+        if spacing and len(text) > 1:
+            measured += spacing * (len(text) - 1)
+        return measured
+
+    if match and width_of(line) <= canvas.content_width:
         left, right = match.group(1), match.group(2)
-        canvas.text(canvas.margin, left, font)
-        rw = _measure(canvas.draw, right, font)
-        canvas.text(canvas.right - int(rw), right, font)
-        canvas.y += 19
+        if book.text.uppercase:
+            left, right = left.upper(), right.upper()
+        canvas.text(canvas.margin, left, font, letter_spacing=spacing)
+        rw = width_of(right)
+        right_x = canvas.right - int(rw)
+        canvas.text(right_x, right, font, letter_spacing=spacing)
+        if book.text.underline:
+            baseline = canvas.y + _ascent(font)
+            y = baseline + max(2, int(round(2 * book.scale)))
+            width = max(1, int(round(1.2 * book.scale)))
+            lw = width_of(left)
+            canvas.draw.line((canvas.margin, y, canvas.margin + lw, y), fill=0, width=width)
+            canvas.draw.line((right_x, y, right_x + rw, y), fill=0, width=width)
+        canvas.y += book.line_step(19)
         return
     _draw_runs(
         canvas,
@@ -961,7 +1293,7 @@ def _render_task(canvas: Canvas, request: PrintRequest, book: FontBook, blocks: 
     )
     canvas.rule(width=2)
     stamp = datetime.now().strftime("%a %d %b").upper()
-    small = book.get("sans", 9)
+    small = book.get("sans", 9, weight=book.text.weight, italic=book.text.italic)
     w = _measure(canvas.draw, stamp, small)
     canvas.text(canvas.right - int(w), stamp, small)
     canvas.gap(7)
@@ -1035,9 +1367,18 @@ def _render_sticker(canvas: Canvas, request: PrintRequest, book: FontBook, block
             number, text = value  # type: ignore[misc]
             parts.append(f"{number}. {text}")
     message = "\n".join(parts).strip()
+    if message:
+        # Sticker text is auto-fitted as plain text, but it should not print
+        # the markdown markers themselves.
+        message = "\n".join(
+            "".join(segment for segment, _style in parse_inline(line))
+            for line in message.split("\n")
+        )
     if not message and request.image is None:
         message = request.title or "HELLO"
         request.title = None
+    if book.text.uppercase:
+        message = message.upper()
 
     # Border and inner padding.
     border = 8
@@ -1047,9 +1388,12 @@ def _render_sticker(canvas: Canvas, request: PrintRequest, book: FontBook, block
 
     chosen_size = 18
     chosen_lines: list[str] = []
+    sticker_weight = max(700, book.text.weight)
     if message:
         for size in range(64, 17, -2):
-            font = book.get("sans_bold", size)
+            font = book.get(
+                "sans_bold", size, weight=sticker_weight, italic=book.text.italic, scale=False
+            )
             lines: list[str] = []
             for raw_line in message.split("\n"):
                 wrapped = _wrap_plain(canvas.draw, raw_line, font, inner_width)
@@ -1061,7 +1405,9 @@ def _render_sticker(canvas: Canvas, request: PrintRequest, book: FontBook, block
                 chosen_lines = lines
                 break
         else:
-            font = book.get("sans_bold", 18)
+            font = book.get(
+                "sans_bold", 18, weight=sticker_weight, italic=book.text.italic, scale=False
+            )
             chosen_lines = _wrap_plain(canvas.draw, message, font, inner_width)
 
     top = border + inner
@@ -1078,12 +1424,24 @@ def _render_sticker(canvas: Canvas, request: PrintRequest, book: FontBook, block
         top = canvas.y
 
     if message:
-        font = book.get("sans_bold", chosen_size)
+        font = book.get(
+            "sans_bold",
+            chosen_size,
+            weight=sticker_weight,
+            italic=book.text.italic,
+            scale=False,
+        )
         line_height = int(chosen_size * 1.16)
         canvas.y = max(canvas.y, top)
+        underline_w = max(1, int(round(chosen_size / 12)))
         for line in chosen_lines:
             w = _measure(canvas.draw, line, font)
-            canvas.text(int((canvas.width - w) / 2), line, font)
+            x = int((canvas.width - w) / 2)
+            canvas.text(x, line, font)
+            if book.text.underline:
+                baseline = canvas.y + _ascent(font)
+                y = baseline + max(2, int(round(chosen_size * 0.08)))
+                canvas.draw.line((x, y, x + w, y), fill=0, width=underline_w)
             canvas.y += line_height
         canvas.gap(2)
 
@@ -1116,7 +1474,9 @@ def _render_sticker(canvas: Canvas, request: PrintRequest, book: FontBook, block
     canvas.y = bottom + border
 
 
-def prepare_image(image: Image.Image, width: int, *, invert: bool = False) -> Image.Image:
+def prepare_image(
+    image: Image.Image, width: int, *, invert: bool = False, photo: bool = False
+) -> Image.Image:
     img = ImageOps.exif_transpose(image)
     if img.mode in {"RGBA", "LA"} or (img.mode == "P" and "transparency" in img.info):
         rgba = img.convert("RGBA")
@@ -1126,11 +1486,183 @@ def prepare_image(image: Image.Image, width: int, *, invert: bool = False) -> Im
     img = img.convert("L")
     if invert:
         img = ImageOps.invert(img)
-    img = ImageOps.autocontrast(img)
+    img = ImageOps.autocontrast(img, cutoff=0.5)
     target_w = max(1, width)
     target_h = max(1, int(img.height * target_w / max(1, img.width)))
+    if photo:
+        # Keep continuous tones for the MXW01's 4bpp grayscale mode.  A small
+        # amount of contrast and edge definition helps thermal output, where
+        # the middle tones can wash out.
+        img = ImageEnhance.Contrast(img).enhance(1.06)
+        img = img.filter(ImageFilter.UnsharpMask(radius=1.2, percent=55, threshold=3))
+        return img.resize((target_w, target_h), Image.Resampling.LANCZOS)
     img = img.resize((target_w, target_h), Image.Resampling.LANCZOS)
     return img.convert("1", dither=Image.Dither.FLOYDSTEINBERG)
+
+
+def _fit_width(image: Image.Image, width: int) -> Image.Image:
+    if image.width == width:
+        return image
+    if image.width > width:
+        height = max(1, int(round(image.height * width / image.width)))
+        return image.resize((width, height), Image.Resampling.LANCZOS)
+    padded = Image.new("L", (width, image.height), 255)
+    padded.paste(image, ((width - image.width) // 2, 0))
+    return padded
+
+
+def _pad_height(image: Image.Image, height: int) -> Image.Image:
+    if height <= image.height:
+        return image
+    padded = Image.new("L", (image.width, height), 255)
+    padded.paste(image, (0, 0))
+    return padded
+
+
+def _clamp(value: float, low: float = 0.0, high: float = 1.0) -> float:
+    return max(low, min(high, value))
+
+
+def _shape_points(shape: dict[str, object]) -> list[tuple[float, float]]:
+    raw = shape.get("points")
+    points: list[tuple[float, float]] = []
+    if isinstance(raw, (list, tuple)):
+        for item in raw:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                try:
+                    x = _clamp(float(item[0]))
+                    y = max(0.0, min(20.0, float(item[1])))
+                except (TypeError, ValueError):
+                    continue
+                points.append((x, y))
+    return points
+
+
+def _shape_stroke(shape: dict[str, object]) -> float:
+    try:
+        value = float(shape.get("stroke_width", 2.0) or 2.0)
+    except (TypeError, ValueError):
+        value = 2.0
+    return max(0.5, min(24.0, value))
+
+
+def _shape_font_size(shape: dict[str, object]) -> float:
+    try:
+        value = float(shape.get("font_size", 16.0) or 16.0)
+    except (TypeError, ValueError):
+        value = 16.0
+    return max(6.0, min(72.0, value))
+
+
+def _bounds(points: Sequence[tuple[float, float]]) -> tuple[float, float, float, float]:
+    xs = [point[0] for point in points]
+    ys = [point[1] for point in points]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _triangle_points(points: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
+    if len(points) >= 3:
+        return list(points[:3])
+    x0, y0, x1, y1 = _bounds(points)
+    return [((x0 + x1) / 2, y0), (x1, y1), (x0, y1)]
+
+
+def _arrow_head(
+    start: tuple[float, float],
+    end: tuple[float, float],
+    *,
+    size: float,
+) -> list[tuple[float, float]]:
+    angle = math.atan2(end[1] - start[1], end[0] - start[0])
+    base_x = end[0] - size * math.cos(angle)
+    base_y = end[1] - size * math.sin(angle)
+    spread = size * 0.48
+    perp_x = -math.sin(angle) * spread
+    perp_y = math.cos(angle) * spread
+    return [end, (base_x + perp_x, base_y + perp_y), (base_x - perp_x, base_y - perp_y)]
+
+
+def _draw_drawings(
+    image: Image.Image,
+    shapes: Sequence[dict[str, object]],
+    book: FontBook,
+) -> Image.Image:
+    """Burn vector annotations into the final bitmap.
+
+    Coordinates are stored as ``(x, y)`` where ``x`` is a fraction of the paper
+    width and ``y`` is measured in paper widths.  That keeps a stroke pinned to
+    the same physical position when the amount of text (and therefore the
+    length of the preview) changes.
+    """
+    if not shapes:
+        return image
+
+    unit = image.width / 384.0
+    max_y = 0.0
+    for shape in shapes:
+        points = _shape_points(shape)
+        if not points:
+            continue
+        _x0, _y0, _x1, y1 = _bounds(points)
+        extra = 0.0
+        if shape.get("tool") == "text":
+            extra = _shape_font_size(shape) * 1.6 / 384.0
+        max_y = max(max_y, y1 + extra)
+
+    required = int(math.ceil(max_y * image.width + 18 * unit))
+    image = _pad_height(image, required)
+    draw = ImageDraw.Draw(image)
+    width_px = image.width
+    for shape in shapes:
+        points = _shape_points(shape)
+        if not points:
+            continue
+        tool = str(shape.get("tool") or "pen")
+        stroke = max(1, int(round(_shape_stroke(shape) * unit)))
+        filled = bool(shape.get("fill"))
+        pixels = [(x * width_px, y * width_px) for x, y in points]
+        try:
+            if tool == "pen":
+                if len(pixels) == 1:
+                    x, y = pixels[0]
+                    r = max(1.5, stroke / 2)
+                    draw.ellipse((x - r, y - r, x + r, y + r), fill=0)
+                else:
+                    draw.line(pixels, fill=0, width=stroke, joint="curve")
+            elif tool == "line":
+                draw.line((pixels[0], pixels[-1]), fill=0, width=stroke)
+            elif tool == "arrow":
+                start, end = pixels[0], pixels[-1]
+                draw.line((start, end), fill=0, width=stroke)
+                head = _arrow_head(
+                    start, end, size=max(7 * unit, stroke * 3.2)
+                )
+                draw.polygon(head, fill=0)
+            elif tool in {"rect", "ellipse", "triangle"}:
+                x0, y0, x1, y1 = _bounds(pixels)
+                box = (x0, y0, x1, y1)
+                if tool == "rect":
+                    draw.rectangle(box, fill=0 if filled else None, outline=0, width=stroke)
+                elif tool == "ellipse":
+                    draw.ellipse(box, fill=0 if filled else None, outline=0, width=stroke)
+                else:
+                    triangle = _triangle_points(pixels)
+                    if filled:
+                        draw.polygon(triangle, fill=0)
+                    else:
+                        draw.line(
+                            [*triangle, triangle[0]], fill=0, width=stroke, joint="curve"
+                        )
+            elif tool == "text":
+                text = str(shape.get("text") or "").strip()
+                if not text:
+                    continue
+                size = max(6, int(round(_shape_font_size(shape) * unit)))
+                font = book.get("sans", size, weight=700, scale=False)
+                draw.multiline_text(pixels[0], text, font=font, fill=0, spacing=max(1, stroke))
+        except (ValueError, TypeError, OSError):
+            continue
+    return image
 
 
 def render(request: PrintRequest) -> RenderedJob:
@@ -1143,12 +1675,40 @@ def render(request: PrintRequest) -> RenderedJob:
     if request.footer:
         request.footer = sanitize_text(request.footer).strip()
 
-    if not request.message.strip() and request.image is None and not request.qr and not request.title:
+    text = request.text or TextStyle()
+    text.size = max(8, min(48, int(text.size or 16)))
+    text.weight = max(100, min(950, int(text.weight or 400)))
+    text.letter_spacing = max(-4.0, min(20.0, float(text.letter_spacing or 0.0)))
+    text.line_spacing = max(0.6, min(2.5, float(text.line_spacing or 1.0)))
+    if text.align not in {"left", "center", "right"}:
+        text.align = "left"
+    request.text = text
+    request.min_height = max(0, min(8000, int(request.min_height or 0)))
+
+    if not (
+        request.message.strip()
+        or request.image is not None
+        or request.qr
+        or request.title
+        or request.drawings
+        or request.min_height
+    ):
         raise ValueError("Nothing to print: provide a message, a title, an image, or a QR code.")
 
-    book = FontBook()
+    # A drawing-only page should be blank paper under the annotations, not a
+    # receipt with an automatic timestamp footer.
+    if not (
+        request.message.strip()
+        or request.title
+        or request.footer
+        or request.image is not None
+        or request.qr
+    ):
+        request.footer = ""
+
+    book = FontBook(text)
     margin = 22 if style == "quote" else 18
-    canvas = Canvas(width=width, margin=margin)
+    canvas = Canvas(width=width, margin=margin, book=book, photo_mode=request.photo_mode)
     preserve = style in {"receipt", "task", "sticker"}
     blocks = _parse_blocks(request.message, preserve_lines=preserve)
 
@@ -1164,9 +1724,26 @@ def render(request: PrintRequest) -> RenderedJob:
         _render_sticker(canvas, request, book, blocks)
 
     cropped = canvas.crop()
-    # Threshold text and line art to pure black/white.  Photos were already
-    # dithered by prepare_image(), so their 0/255 values survive unchanged.
-    bw = cropped.point(lambda p: 0 if p < 170 else 255).convert("1", dither=Image.Dither.NONE)
+    if request.orientation == "vertical":
+        cropped = cropped.transpose(Image.Transpose.ROTATE_270)
+        cropped = _fit_width(cropped, width)
+    if request.min_height:
+        cropped = _pad_height(cropped, int(round(request.min_height * width / 384)))
+    if request.drawings:
+        cropped = _draw_drawings(cropped, request.drawings, book)
+
+    if request.photo_mode and request.image is not None:
+        # Keep the continuous-tone photo; the MXW01 transport switches to its
+        # 4bpp grayscale mode when it receives an L-mode image.  Quantizing to
+        # the same 16 levels here makes the preview match the data that is
+        # actually sent to the print head (0 = white, 15 = black).
+        bw = cropped.point(lambda p: 255 - (((255 - p) >> 4) * 17)).convert("L")
+    else:
+        # Threshold text and line art to pure black/white.  Photos were
+        # dithered by prepare_image(), so their 0/255 values survive unchanged.
+        bw = cropped.point(lambda p: 0 if p < 170 else 255).convert(
+            "1", dither=Image.Dither.NONE
+        )
     return RenderedJob(
         image=bw,
         style=style,
@@ -1181,6 +1758,8 @@ def render(request: PrintRequest) -> RenderedJob:
             "feed_dots": request.feed_dots,
             "label_mode": request.label_mode,
             "source": request.source,
+            "orientation": request.orientation,
+            "photo_mode": request.photo_mode,
         },
     )
 

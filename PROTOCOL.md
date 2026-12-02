@@ -69,7 +69,9 @@ advertised service is the command service.
 
 `A9`’s payload is four bytes: `height & 0xFF`, `height >> 8`, `0x30` (48 bytes per row), and the
 mode. Monochrome mode is `0x00`; `0x01` is a similar mono mode with less post-print feed; `0x02`
-is 4bpp grayscale.
+is 4bpp grayscale. In grayscale mode two pixels share a byte (high nibble = left pixel, low
+nibble = right pixel, `0` = white, `15` = black) and the actual row stride is `width / 2` bytes.
+The driver uses this automatically for image/Photo-mode jobs.
 
 ### Status response (`A1`)
 

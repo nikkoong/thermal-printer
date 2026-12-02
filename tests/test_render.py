@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from PIL import Image
 
-from thermal.render import PrintRequest, render
+from thermal.render import PrintRequest, TextStyle, render
 
 
 @pytest.mark.parametrize(
@@ -40,6 +40,17 @@ def test_qr_and_image() -> None:
     assert job.height > 100
 
 
+def test_photo_mode_keeps_grayscale() -> None:
+    gradient = Image.linear_gradient("L").resize((160, 120))
+    photo = render(PrintRequest(message="", image=gradient, photo_mode=True))
+    assert photo.image.mode == "L"
+    levels = set(photo.image.tobytes())
+    assert 8 < len(levels) <= 16
+
+    mono = render(PrintRequest(message="", image=gradient, photo_mode=False))
+    assert mono.image.mode == "1"
+
+
 def test_empty_request_raises() -> None:
     with pytest.raises(ValueError):
         render(PrintRequest(message="   "))
@@ -49,6 +60,18 @@ def test_footer_can_be_hidden() -> None:
     with_footer = render(PrintRequest(message="hello", footer="custom"))
     without_footer = render(PrintRequest(message="hello", footer=""))
     assert without_footer.height < with_footer.height
+
+
+def test_auto_footer_can_be_hidden() -> None:
+    with_stamp = render(PrintRequest(message="hello"))
+    without_stamp = render(PrintRequest(message="hello", auto_footer=False))
+    assert without_stamp.height < with_stamp.height
+
+    custom_with_stamp = render(PrintRequest(message="hello", footer="custom"))
+    custom_without_stamp = render(
+        PrintRequest(message="hello", footer="custom", auto_footer=False)
+    )
+    assert custom_without_stamp.height < custom_with_stamp.height
 
 
 def test_markdown_links_and_unicode() -> None:
@@ -85,3 +108,41 @@ def test_words_share_a_baseline() -> None:
         max(y for y in rows for x in range(x0, x1) if pixels[x, y] == 0) for x0, x1 in groups
     ]
     assert bottoms[0] == bottoms[1]
+
+
+def test_text_style_scales_and_decorates() -> None:
+    small = render(PrintRequest(message="Hello underline", footer="", text=TextStyle(size=12)))
+    large = render(
+        PrintRequest(
+            message="Hello underline",
+            footer="",
+            text=TextStyle(size=28, weight=700, underline=True, letter_spacing=2),
+        )
+    )
+    assert large.height > small.height
+    assert large.image.tobytes().count(0) > small.image.tobytes().count(0)
+
+
+def test_vertical_orientation_stays_print_width() -> None:
+    job = render(PrintRequest(message="hello", orientation="vertical", footer=""))
+    assert job.width == 384
+    assert job.height > 0
+
+
+def test_drawings_and_min_height() -> None:
+    shapes = [
+        {"tool": "rect", "points": [[0.1, 0.2], [0.5, 0.5]], "stroke_width": 3, "fill": True},
+        {"tool": "arrow", "points": [[0.2, 0.3], [0.8, 1.2]], "stroke_width": 2},
+        {"tool": "text", "points": [[0.1, 0.1]], "text": "hi", "font_size": 20},
+    ]
+    job = render(PrintRequest(message="hi", drawings=shapes))
+    assert job.width == 384
+    assert job.height > 384  # the arrow extends below the text
+
+    blank = render(PrintRequest(message="", min_height=700))
+    assert blank.height >= 700
+
+
+def test_empty_request_without_drawings_still_raises() -> None:
+    with pytest.raises(ValueError):
+        render(PrintRequest(message="", min_height=0))

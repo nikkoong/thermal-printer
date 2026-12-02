@@ -279,9 +279,15 @@ curl -s http://127.0.0.1:8787/api/print \
 
 The UI is intentionally local-only and served by the same process as the API:
 
-- Live 384 px preview, including QR codes and images
+- Live 384 px preview, including QR codes, images, typography, and annotations
 - `note`, `receipt`, `quote`, `task`, and `sticker` layouts
-- Markdown-lite text, density/feed controls, label mode
+- Horizontal or vertical print orientation (rotated along the paper feed)
+- Full typography controls: installed fonts, uploaded font files, size, weight,
+  alignment, letter spacing, and line spacing
+- Markdown-lite inline styles: `**bold**`, `*italic*`, `++underline++`, `~~strike~~`, `` `code` ``
+- An annotation mode with pen, lines, arrows, outlined or filled rectangles,
+  ellipses, triangles, and text labels — all burned into the printed bitmap
+- Density/feed controls, label mode, photo mode, and an optional automatic date/source footer
 - Bluetooth scan + connect, mock printer, battery/status readout
 - Recent print history with PNG previews
 
@@ -300,8 +306,9 @@ If the scan lists `MXW01` but connecting fails, run
 `uv run thermal connect --name MXW01 --protocol mxw01` once from the project directory. That saves
 the correct name and protocol for the UI and the agent plugin.
 
-The printer bitmap is a 1-bit image. Text is rendered with high-quality system fonts and
-thresholded for crisp output; photos are Floyd–Steinberg dithered.
+Text is rendered with high-quality system fonts and thresholded for crisp output. On the MXW01,
+photos automatically use the printer’s 4-bit grayscale mode (two pixels per byte, 16 tones) for
+smoother, less dithered images; disable **Photo mode** in the UI to fall back to 1-bit dithering.
 
 ## Configuration
 

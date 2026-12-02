@@ -104,6 +104,24 @@ def test_mxw01_raster_pads_width_and_feed() -> None:
     assert len(data) == 48 * 5
 
 
+def test_mxw01_grayscale_packing() -> None:
+    image = Image.new("L", (8, 1), 255)
+    image.putpixel((0, 0), 0)
+    image.putpixel((1, 0), 0)
+    image.putpixel((4, 0), 0)
+    image.putpixel((5, 0), 0)
+    # Two pixels per byte, high nibble = left pixel, 0 = white, 15 = black.
+    assert protocol.mxw01_grayscale_data(image, width_px=8) == b"\xff\x00\xff\x00"
+
+    image = Image.new("L", (8, 1), 255)
+    image.putpixel((0, 0), 128)
+    assert protocol.mxw01_grayscale_data(image, width_px=8)[0] == 0x70
+
+    data, rows = protocol.mxw01_grayscale_raster(image, feed_dots=2, width_px=8)
+    assert rows == 3
+    assert len(data) == 4 * 3
+
+
 def test_mxw01_status_parse() -> None:
     status = protocol.parse_mxw01_status(bytes([0, 0, 0, 87, 25, 0, 0, 0]))
     assert status is not None

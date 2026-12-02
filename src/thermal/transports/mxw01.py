@@ -214,9 +214,22 @@ class Mxw01BleTransport(LuckBleTransport):
             await self.connect()
         async with self._io_lock:
             started = time.monotonic()
-            data, height, width_bytes = protocol.mxw01_raster(
-                image, feed_dots=feed_dots, width_px=self.config.width_px
-            )
+            # A continuous-tone image (the renderer emits L mode for photo
+            # pages) uses the printer's 4bpp grayscale mode.  Text-only pages
+            # stay 1-bit for crisp edges.
+            grayscale = image.mode != "1"
+            if grayscale:
+                data, height = protocol.mxw01_grayscale_raster(
+                    image, feed_dots=feed_dots, width_px=self.config.width_px
+                )
+                mode = protocol.MXW01_MODE_GRAYSCALE
+                line_bytes = 0x30
+            else:
+                data, height, width_bytes = protocol.mxw01_raster(
+                    image, feed_dots=feed_dots, width_px=self.config.width_px
+                )
+                mode = protocol.MXW01_MODE_MONO
+                line_bytes = width_bytes
 
             # A1 status check.  If the printer does not answer, keep going:
             # some firmware revisions only notify while printing.
@@ -230,7 +243,7 @@ class Mxw01BleTransport(LuckBleTransport):
             )
             await self._send_frame(protocol.MXW01_CMD_INTENSITY, bytes([intensity]))
 
-            request = height.to_bytes(2, "little") + bytes([width_bytes, 0x00])
+            request = height.to_bytes(2, "little") + bytes([line_bytes, mode])
             ack = await self._query(protocol.MXW01_CMD_PRINT, request, timeout=5.0)
             if ack and ack[0] != 0:
                 raise TransportError(f"Printer rejected the print request (status {ack[0]})")
@@ -243,6 +256,7 @@ class Mxw01BleTransport(LuckBleTransport):
             return {
                 "transport": self.name,
                 "protocol": self.protocol_name,
+                "mode": "grayscale" if grayscale else "mono",
                 "bytes": len(data),
                 "height": height,
                 "duration_ms": int((time.monotonic() - started) * 1000),
