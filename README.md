@@ -20,7 +20,44 @@ plain ESC/POS serial path and a mock printer for development.
 └────────────────────┘                   └──────────────────────┘                  └──────────────┘
 ```
 
-## Quick start
+## The Mac app
+
+1. Double-click **Install Thermal.command** in this folder.
+2. Allow Bluetooth when Thermal asks, and press the button on your printer to wake it.
+
+That's the whole setup. If there is one printer nearby, Thermal connects to it by itself. From then
+on, open **Thermal** from Applications or Spotlight. To update, get the latest version of this folder
+and double-click the installer again.
+
+The installer builds the app on your Mac, which needs macOS 13 or later and Apple's free command line
+tools. It offers to install those, and [`uv`](https://docs.astral.sh/uv/), if they are missing. If
+macOS blocks the installer because you downloaded this folder as a ZIP, choose **Open Anyway** in
+System Settings → Privacy & Security.
+
+Closing the window leaves Thermal in the menu bar, so your phone can still print. Its menu can
+**Print Clipboard** and **Open at Login**. You can also:
+
+- Select text in any app and choose **Services → Print with Thermal** from the right-click menu. (If
+  it's missing, turn it on in System Settings → Keyboard → Keyboard Shortcuts → Services.)
+- Drop a picture or text file on the Thermal icon.
+
+If something goes wrong, look in `~/Library/Logs/Thermal.log`. To uninstall, delete Thermal from
+Applications and `~/Library/Application Support/Thermal`.
+
+### Printing
+
+- **You don't have to connect first.** Print, and the job waits up to 15 minutes for the printer to
+  wake up, get paper, or cool down. Nothing that has started printing is ever retried, so you won't
+  get duplicates. Waiting prints are lost if Thermal quits.
+- **Gallery** has ready-made prints: lists, planners, a habit tracker, Wi-Fi cards, sudoku, mazes,
+  labels, and thank-you notes.
+- **Recent Prints** can print again, edit, save, or delete anything you've printed. That includes
+  Wi-Fi cards, so delete those if the password shouldn't be kept.
+- Text settings are shared between your computer and phone.
+
+## Quick start from Terminal
+
+This is the route for Linux, development, and agents.
 
 Requirements: macOS/Linux, Bluetooth, [`uv`](https://docs.astral.sh/uv/), and Python 3.11–3.13.
 
@@ -342,7 +379,7 @@ The phone sends prints to the computer, and the computer passes them to the prin
 2. On the same Wi-Fi, scan the code with your phone's camera.
 3. In Safari, tap **Share → Add to Home Screen** to keep it as an app.
 
-The computer must be awake with `thermal serve` running. Phone Access stays on across restarts;
+The computer must be awake with Thermal open (or `thermal serve` running). Phone Access stays on across restarts;
 `thermal serve --phone` also turns it on. If macOS asks whether to accept incoming connections,
 allow it.
 
@@ -350,8 +387,9 @@ Phone Access opens port 8788 on your network. Every request there needs the key 
 **Disconnect All Phones** replaces it. Traffic is plain HTTP, so use it only on a network you trust.
 
 You can also print from the iPhone Shortcuts app, the share sheet, or Siri. Add a **Get Contents of
-URL** action: method `POST`, URL `http://<your-mac>.local:8788/api/print`, a header `X-Thermal-Key`
-with the key from the pairing link, and a JSON body with a `message` field.
+URL** action: method `POST`, URL `http://<your-mac>.local:8788/api/queue`, a header `X-Thermal-Key`
+with the key from the pairing link, and a JSON body with a `message` field. Add `saved_style: true` to use
+your text settings from the web app.
 
 ## Configuration
 
@@ -455,7 +493,7 @@ reusable; add a transport under `src/thermal/transports/`.
 
 The API binds to `127.0.0.1` by default. Requests from any other device need the pairing key (see
 [Printing from your phone](#printing-from-your-phone)). Do not expose it to the internet.
-Printed text is stored as PNG previews and job metadata under
+Prints are stored as PNG previews, their content, and job metadata under
 `~/.local/share/thermal-printer/history/`. Do not ask the agent to print secrets, tokens, or
 private user data.
 
@@ -478,6 +516,8 @@ src/thermal/
   cli.py             # thermal ...
   transports/        # MXW01/Luck BLE, serial, mock
   web/               # no-build HTML/CSS/JS UI
+  print_queue.py     # waits for the printer, then prints in order
+mac/                 # Thermal.app: Swift window and menu bar around the service
 .opencode/plugins/thermal/index.ts
 ```
 

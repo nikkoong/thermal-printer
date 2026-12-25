@@ -5,6 +5,8 @@ const DRAFT_KEY = "thermal.web.draft";
 const DEFAULT_FONT_FAMILY = "Baskerville";
 const DOTS_PER_MM = 8;
 const CLOSED_TOOLS = new Set(["rect", "ellipse", "triangle"]);
+const SCAN_HINT =
+  "Press the button on the printer to wake it. If it doesn’t appear, quit the Fun Print app on your phone, because the printer accepts one connection at a time.";
 const PLACEHOLDERS = {
   note: "Write something…",
   task: "Buy milk\nCall the dentist\nTake a walk",
@@ -288,7 +290,6 @@ async function queuePrint(path, body) {
   try {
     const item = await api(path, body);
     state.myPrints.add(item.id);
-    toast("Sending to printer…");
     refreshQueue();
     return true;
   } catch (error) {
@@ -495,6 +496,7 @@ async function scan() {
   if ($("scanBtn").disabled) return;
   $("scanBtn").disabled = true;
   $("scanBtn").textContent = "Searching…";
+  $("scanHint").textContent = SCAN_HINT;
   $("deviceList").replaceChildren();
   try {
     state.devices = (await api("/api/devices?timeout=8")).devices || [];
@@ -509,7 +511,8 @@ async function scan() {
       }
     }
   } catch (error) {
-    showAlert("Couldn’t Search", error.message);
+    // Searching can start by itself, so explain in place rather than interrupting.
+    $("scanHint").textContent = error.message;
   } finally {
     $("scanBtn").disabled = false;
     $("scanBtn").textContent = "Search Again";

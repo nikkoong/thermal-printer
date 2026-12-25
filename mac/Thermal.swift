@@ -373,7 +373,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         services.submenu = NSMenu(title: "Services")
         NSApp.servicesMenu = services.submenu
         _ = add("Thermal", [
-            item("About Thermal", #selector(NSApplication.orderFrontStandardAboutPanel)),
+            item("About Thermal", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
             .separator(), services, .separator(),
             item("Hide Thermal", #selector(NSApplication.hide), "h"),
             item("Quit Thermal", #selector(NSApplication.terminate), "q"),

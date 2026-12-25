@@ -21,6 +21,12 @@ function picture(height, draw) {
   context.fillRect(0, 0, canvas.width, canvas.height);
   context.fillStyle = context.strokeStyle = "#000";
   draw(context);
+  // Solid black and white, so the printer does not dot the soft edges of text.
+  const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+  for (let i = 0; i < pixels.data.length; i += 4) {
+    pixels.data.fill(pixels.data[i] < 140 ? 0 : 255, i, i + 3);
+  }
+  context.putImageData(pixels, 0, 0);
   return canvas.toDataURL("image/png");
 }
 
@@ -198,7 +204,7 @@ const GALLERY = [
     ],
     make: (values) => ({
       style: "note", title: "Guest Wi-Fi", qr: wifiCode(values), private: true,
-      message: `**${values.network}**${values.password ? `\nPassword: ${values.password}` : ""}\n\nPoint your camera at the code to join.`,
+      message: `**${values.network}**${values.password ? `\n\nPassword: ${values.password}` : ""}\n\nPoint your camera at the code to join.`,
     }),
   },
   {
