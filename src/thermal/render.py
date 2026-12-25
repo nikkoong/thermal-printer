@@ -1052,6 +1052,9 @@ def _draw_qr(canvas: Canvas, data: str, book: FontBook) -> None:
     canvas.gap(8)
     x = (canvas.width - img.width) // 2
     canvas.paste(img, x)
+    if data.upper().startswith("WIFI:"):
+        canvas.gap(4)
+        return  # The raw join code means nothing to a reader.
     caption_font = book.get("code", 9)
     for line in _wrap_plain(canvas.draw, data, caption_font, canvas.content_width)[:2]:
         w = _measure(canvas.draw, line, caption_font)

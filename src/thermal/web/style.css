@@ -224,10 +224,17 @@ input[type="range"]::-moz-range-thumb { width: 26px; height: 26px; border: 0; bo
 .caption .link { min-height: 0; }
 .draw-text-input { position: absolute; z-index: 4; min-width: 100px; padding: 2px 4px; border: 1px dashed #007aff; border-radius: 3px; background: #fff; color: #000; outline: none; line-height: 1.1; }
 
-.print-bar { display: flex; align-items: center; gap: 12px; padding: 12px 16px; background: var(--bar); border-top: 0.5px solid var(--separator); }
+.print-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 12px 16px; background: var(--bar); border-top: 0.5px solid var(--separator); }
 .stepper { display: flex; align-items: center; min-height: 50px; border-radius: 14px; background: var(--fill); }
 .stepper button { width: 42px; height: 50px; font-size: 20px; color: var(--tint); }
 .stepper output { min-width: 56px; text-align: center; font-size: 14px; font-variant-numeric: tabular-nums; }
+
+.queue-bar { flex: 1 0 100%; display: flex; align-items: center; gap: 12px; min-height: 40px; }
+.queue-text { flex: 1; min-width: 0; font-size: 14px; }
+.queue-text span { display: block; }
+.spinner { flex: none; width: 20px; height: 20px; border-radius: 50%; border: 2.5px solid var(--fill); border-top-color: var(--secondary); animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.primary.wide { display: block; width: 100%; margin: 20px 0; }
 
 .draw-bar { padding: 8px 12px; background: var(--group); border-bottom: 0.5px solid var(--separator); }
 .draw-row { display: flex; align-items: center; gap: 4px; min-height: 44px; }
@@ -250,7 +257,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.36); }
 .sheet > header { position: relative; display: flex; justify-content: flex-end; align-items: center; min-height: 52px; padding: 0 16px; border-bottom: 0.5px solid var(--separator); }
 .sheet > header h2 { position: absolute; left: 70px; right: 70px; text-align: center; font-size: 17px; font-weight: 600; }
 .sheet > header .link { position: relative; z-index: 1; }
-#historyBack { margin-right: auto; }
+.back { margin-right: auto; }
 .sheet-body { overflow: auto; padding: 4px 16px calc(24px + env(safe-area-inset-bottom)); }
 @media (prefers-color-scheme: dark) { .sheet { background: #161618; } .sheet .group { background: #2a2a2d; } }
 @keyframes pop { from { opacity: 0; transform: scale(0.97); } }
@@ -263,6 +270,12 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.36); }
 .history-grid img { display: block; width: 100%; }
 .history-grid .name { display: block; margin-top: 6px; font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .history-grid .none { grid-column: 1 / -1; padding: 48px 0; text-align: center; color: var(--secondary); }
+.history-grid h2 { grid-column: 1 / -1; margin: 8px 0 -6px; }
+.history-grid h2:empty { display: none; }
+.gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 12px; padding-top: 16px; }
+.gallery-grid button { min-height: 104px; padding: 12px 8px; border-radius: var(--radius); background: var(--group); font-size: 14px; font-weight: 500; }
+.gallery-grid button:active { opacity: 0.6; }
+.gallery-icon { display: block; margin-bottom: 6px; font-size: 32px; line-height: 1.2; }
 .history-detail { padding: 20px 0; }
 .history-detail img { display: block; width: min(100%, 340px); margin: 0 auto; box-shadow: var(--shadow); }
 

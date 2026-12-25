@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+from collections.abc import Callable
 from typing import Any
 
 from PIL import Image
@@ -10,7 +11,7 @@ from PIL import Image
 from .. import protocol
 from ..config import Config
 from ..darkness import level
-from .base import Device, PrinterTransport, ProtocolMismatch, TransportError
+from .base import Device, PrinterNotReady, PrinterTransport, ProtocolMismatch, TransportError
 
 try:  # imported lazily in some environments
     from bleak import BleakClient, BleakScanner
@@ -58,6 +59,26 @@ PRINTER_HINTS = (
 # plain substring search for "l1" would match too many unrelated devices, so
 # require a token boundary.
 _L1_NAME = re.compile(r"(^|[^a-z0-9])l1([^a-z0-9]|$)")
+
+
+_BLUETOOTH_BLOCKED = (
+    "Thermal isn’t allowed to use Bluetooth. On a Mac, turn it on in System Settings → "
+    "Privacy & Security → Bluetooth."
+)
+
+
+def _bluetooth_problem(exc: Exception) -> str:
+    """Explain a Bluetooth failure in terms of what to do about it."""
+    if isinstance(exc, TransportError):
+        return str(exc)
+    reason = getattr(getattr(exc, "reason", None), "name", "")
+    if reason == "POWERED_OFF":
+        return "Bluetooth is off. Turn it on to print."
+    if reason.startswith("DENIED"):
+        return _BLUETOOTH_BLOCKED
+    if reason == "NO_BLUETOOTH":
+        return "This computer doesn’t have Bluetooth."
+    return f"Bluetooth isn’t working: {exc}"
 
 
 def normalize_uuid(value: str) -> str:
@@ -132,13 +153,9 @@ class LuckBleTransport(PrinterTransport):
                 timeout=timeout + 4,
             )
         except TimeoutError as exc:
-            raise TransportError(
-                "Bluetooth scan timed out. Check that Bluetooth is enabled and that "
-                "your terminal/OpenCode has Bluetooth permission in System Settings → "
-                "Privacy & Security → Bluetooth."
-            ) from exc
+            raise PrinterNotReady(_BLUETOOTH_BLOCKED) from exc
         except Exception as exc:
-            raise TransportError(f"Bluetooth scan failed: {exc}") from exc
+            raise PrinterNotReady(_bluetooth_problem(exc)) from exc
 
         devices: list[Device] = []
         values = found.values() if isinstance(found, dict) else found
@@ -165,62 +182,50 @@ class LuckBleTransport(PrinterTransport):
         devices.sort(key=lambda d: (not d.likely_printer, -(d.rssi or -999), d.name.lower()))
         return devices
 
-    @staticmethod
-    async def _find_by_address(address: str, *, timeout: float = 5.0) -> Any:
-        if BleakScanner is None:
-            raise TransportError(
-                "The 'bleak' package is not installed. Run `uv sync` in the project."
-            )
+    async def _find_first(self, matches: Callable[[str, str], bool]) -> Any:
+        """Return the first advertising device that matches, without waiting out the scan."""
+
+        def check(device: Any, adv: Any) -> bool:
+            return matches(device.address.lower(), (adv.local_name or device.name or "").lower())
+
         try:
-            return await asyncio.wait_for(
-                BleakScanner.find_device_by_address(address, timeout=timeout),
-                timeout=timeout + 3,
+            return await BleakScanner.find_device_by_filter(
+                check, timeout=self.config.connect_timeout
             )
-        except TimeoutError as exc:
-            raise TransportError(
-                f"Timed out looking for BLE device {address}. Wake the printer and retry."
-            ) from exc
+        except Exception as exc:
+            raise PrinterNotReady(_bluetooth_problem(exc)) from exc
 
     async def _find_device(self) -> Any:
-        if BleakScanner is None:
-            raise TransportError(
-                "The 'bleak' package is not installed. Run `uv sync` in the project."
+        address = (self.config.device_address or "").strip().lower()
+        name = (self.config.device_name or "").strip().lower()
+        if address or name:
+            # macOS can give the printer a new address, so its name is enough to match too.
+            device = await self._find_first(
+                lambda found_address, found_name: (
+                    bool(address) and found_address == address
+                )
+                or (bool(name) and (name in found_name or found_address == name))
             )
-        address = self.config.device_address
-        if address:
-            device = await self._find_by_address(address, timeout=self.config.connect_timeout)
             if device is None:
-                raise TransportError(f"No BLE device found at address {address}.")
+                raise PrinterNotReady(
+                    f"Can’t find {self.config.device_name or 'the printer'}. Press its button to "
+                    "wake it, and quit the Fun Print app if it’s open on your phone."
+                )
             return device
 
-        wanted = (self.config.device_name or "").strip().lower()
-        devices = await self.scan(timeout=self.config.connect_timeout)
-        if wanted:
-            for item in devices:
-                if item.name.lower() == wanted or item.address.lower() == wanted:
-                    return await self._find_by_address(item.address, timeout=5)
-            for item in devices:
-                if wanted in item.name.lower():
-                    return await self._find_by_address(item.address, timeout=5)
-            raise TransportError(
-                f"No BLE device matching {self.config.device_name!r}. "
-                "Wake the printer (press its button), force-quit the phone app, "
-                "and retry. Run `uv run thermal scan` to list nearby devices, then set "
-                "THERMAL_DEVICE or run `uv run thermal config set device_name \"...\"`."
-            )
-
-        candidates = [d for d in devices if d.likely_printer]
-        if len(candidates) == 1:
-            return await self._find_by_address(candidates[0].address, timeout=5)
+        candidates = [d for d in await self.scan(timeout=6) if d.likely_printer]
         if not candidates:
-            raise TransportError(
-                "No likely printer found. Turn the printer on, disconnect the phone app, "
-                "run `uv run thermal scan`, and set the device name or address."
+            raise PrinterNotReady(
+                "No printer found. Turn it on, and quit the Fun Print app if it’s open on your phone."
             )
-        names = ", ".join(f"{d.name} ({d.address})" for d in candidates[:5])
-        raise TransportError(
-            f"Multiple possible printers found: {names}. Set THERMAL_DEVICE or THERMAL_ADDRESS."
-        )
+        if len(candidates) > 1:
+            names = ", ".join(d.name for d in candidates[:5])
+            raise TransportError(f"Found more than one printer ({names}). Choose one first.")
+        wanted = candidates[0].address.lower()
+        device = await self._find_first(lambda found_address, _name: found_address == wanted)
+        if device is None:
+            raise PrinterNotReady("The printer went out of range. Bring it closer and try again.")
+        return device
 
     # ------------------------------------------------------------------
     # Connection
@@ -255,10 +260,18 @@ class LuckBleTransport(PrinterTransport):
                 self._last_error = "protocol mismatch"
                 await self.disconnect()
                 raise
-            except Exception as exc:
+            except TransportError as exc:
                 self._last_error = str(exc)
                 await self.disconnect()
-                raise TransportError(f"Could not connect to printer: {exc}") from exc
+                raise
+            except asyncio.CancelledError:
+                await self.disconnect()
+                raise
+            except Exception as exc:
+                # Usually a dropped link while connecting, which the next attempt fixes.
+                self._last_error = str(exc)
+                await self.disconnect()
+                raise PrinterNotReady(f"Couldn’t connect to the printer: {exc}") from exc
 
     async def _resolve_characteristics(self) -> None:
         assert self._client is not None

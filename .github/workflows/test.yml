@@ -1,0 +1,30 @@
+name: Test
+on: push
+permissions:
+  contents: read
+jobs:
+  tests:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv run --frozen --all-extras pytest -q
+      - run: uv run --frozen --all-extras ruff check .
+  mac-app:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install the way a person would
+        run: ./"Install Thermal.command"
+      - name: Try it out
+        run: mac/smoke-test.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: /tmp/thermal-*.png
+          if-no-files-found: ignore

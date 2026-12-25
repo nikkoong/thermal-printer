@@ -10,6 +10,10 @@ class TransportError(RuntimeError):
     pass
 
 
+class PrinterNotReady(TransportError):
+    """Nothing was printed, and trying again later may work: asleep, out of paper, too hot."""
+
+
 class ProtocolMismatch(TransportError):
     """Raised when the connected GATT layout belongs to another protocol.
 

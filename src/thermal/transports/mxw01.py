@@ -9,7 +9,7 @@ from PIL import Image
 from .. import protocol
 from ..config import Config
 from ..darkness import level
-from .base import ProtocolMismatch, TransportError
+from .base import PrinterNotReady, ProtocolMismatch, TransportError
 from .luck import LuckBleTransport, normalize_uuid
 
 MXW01_SERVICE = "0000ae30-0000-1000-8000-00805f9b34fb"
@@ -234,10 +234,15 @@ class Mxw01BleTransport(LuckBleTransport):
 
             # A1 status check.  If the printer does not answer, keep going:
             # some firmware revisions only notify while printing.
-            status_payload = await self._query(protocol.MXW01_CMD_STATUS, timeout=4.0)
+            try:
+                status_payload = await self._query(protocol.MXW01_CMD_STATUS, timeout=4.0)
+            except Exception as exc:
+                # The link went away while idle.  Nothing has printed yet.
+                await self.disconnect()
+                raise PrinterNotReady("Lost the connection to the printer.") from exc
             status = protocol.parse_mxw01_status(status_payload or b"")
             if status is not None and not status.ok:
-                raise TransportError(f"Printer reports: {status.describe()}")
+                raise PrinterNotReady(f"The printer reports: {status.describe()}.")
 
             heat = level(self.config.darkness if darkness is None else darkness).heat
             await self._send_frame(protocol.MXW01_CMD_INTENSITY, bytes([heat]))

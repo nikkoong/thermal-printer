@@ -3,9 +3,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
+import signal
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 import webbrowser
@@ -407,6 +410,18 @@ def _cmd_config(args: argparse.Namespace, config: Config) -> int:
     return 2
 
 
+def _exit_with_parent() -> None:
+    """Stop when the app that started this service goes away, even if it crashed."""
+    parent = os.getppid()
+
+    def watch() -> None:
+        while os.getppid() == parent:
+            time.sleep(1)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
 def _cmd_serve(args: argparse.Namespace, config: Config) -> int:
     import uvicorn
 
@@ -422,6 +437,8 @@ def _cmd_serve(args: argparse.Namespace, config: Config) -> int:
     if args.phone:
         config.phone_access = True
         config.save_values({"phone_access": True})
+    if args.exit_with_parent:
+        _exit_with_parent()
     app = create_app(config=config, mock=args.mock)
     url = config.api_url
     print(f"Thermal printer service: {url}")
@@ -516,6 +533,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--mock", action="store_true", help="Serve with a fake printer that writes PNGs")
     p_serve.add_argument("--open", action="store_true", help="Open the web UI in a browser")
     p_serve.add_argument("--phone", action="store_true", help="Also let paired phones on your network print")
+    p_serve.add_argument("--exit-with-parent", action="store_true", help=argparse.SUPPRESS)
     p_serve.set_defaults(func=_cmd_serve)
 
     return parser

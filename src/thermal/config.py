@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +51,9 @@ class Config:
     api_host: str = "127.0.0.1"
     api_port: int = 8787
     auto_connect: bool = True
+
+    # The web app's text settings, shared by every device.
+    web_prefs: dict[str, Any] = field(default_factory=dict)
 
     # Serve the web app to phones on the local network, guarded by access_key.
     phone_access: bool = False

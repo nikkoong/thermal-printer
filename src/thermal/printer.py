@@ -12,6 +12,7 @@ from .transports import (
     Device,
     LuckBleTransport,
     MockTransport,
+    PrinterNotReady,
     PrinterTransport,
     ProtocolMismatch,
     SerialEscPosTransport,
@@ -40,6 +41,10 @@ class PrinterManager:
     @property
     def last_error(self) -> str | None:
         return self._last_error
+
+    @property
+    def ready(self) -> bool:
+        return self._transport is not None and self._transport.connected
 
     def _make_transport(self, name: str | None = None) -> PrinterTransport:
         transport_name = (name or self.config.transport or "auto").lower()
@@ -203,6 +208,7 @@ class PrinterManager:
         *,
         dry_run: bool = False,
         copies: int = 1,
+        payload: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         copies = max(1, min(5, int(copies)))
         rendered: RenderedJob = render(request)
@@ -244,9 +250,15 @@ class PrinterManager:
                     byte_count=int(result.get("bytes", 0)),
                     duration_ms=int(result.get("duration_ms", 0)),
                     transport=str(result.get("transport", "dry-run")),
+                    payload=payload,
                 )
                 self._last_error = None
             except Exception as exc:
+                if isinstance(exc, PrinterNotReady) and not results:
+                    # No paper moved, so there is nothing to record and retrying is safe.
+                    self._last_error = str(exc)
+                    self._status_cache = None
+                    raise
                 # Keep a preview of the failed job so the UI can show what was
                 # attempted, then surface the hardware error.
                 record = self.history.save(
@@ -257,6 +269,7 @@ class PrinterManager:
                     dry_run=True,
                     printed=False,
                     transport=self._transport.name if self._transport else "",
+                    payload=payload,
                 )
                 self._last_error = str(exc)
                 raise TransportError(

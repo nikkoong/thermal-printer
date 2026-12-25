@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from ..config import Config
-from .base import Device, PrinterTransport, ProtocolMismatch, TransportError
+from .base import Device, PrinterNotReady, PrinterTransport, ProtocolMismatch, TransportError
 from .luck import LuckBleTransport
 from .mock import MockTransport
 from .mxw01 import Mxw01BleTransport
@@ -9,6 +9,7 @@ from .serial import SerialEscPosTransport, list_serial_ports
 
 __all__ = [
     "Device",
+    "PrinterNotReady",
     "PrinterTransport",
     "ProtocolMismatch",
     "TransportError",

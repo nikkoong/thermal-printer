@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageFont
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from qrcode.image.svg import SvgPathImage
 
 from . import __version__
@@ -30,8 +30,9 @@ from .phone import (
     new_key,
     phone_urls,
 )
+from .print_queue import PrintQueue, QueuedPrint
 from .printer import PrinterManager
-from .render import STYLES, PrintRequest, TextStyle
+from .render import STYLES, PrintRequest, TextStyle, render
 from .transports import TransportError
 
 log = logging.getLogger("thermal")
@@ -49,6 +50,7 @@ RENDER_FEATURES = [
     "auto_footer",
     "photo_mode",
     "darkness",
+    "queue",
 ]
 
 
@@ -91,6 +93,9 @@ class PrintPayload(BaseModel):
     line_spacing: float = Field(default=1.0, ge=0.6, le=2.5)
     drawings: list[DrawingShape] = Field(default_factory=list, max_length=250)
     min_height: int = Field(default=0, ge=0, le=6000)
+    saved_style: bool = Field(
+        default=False, description="Fill in text settings that are not given from the web app's."
+    )
 
 
 class ConnectPayload(BaseModel):
@@ -99,6 +104,10 @@ class ConnectPayload(BaseModel):
     address: str | None = None
     name: str | None = None
     persist: bool = True
+
+
+class JobPatch(BaseModel):
+    saved: bool
 
 
 class PhonePayload(BaseModel):
@@ -124,6 +133,7 @@ class ConfigPatch(BaseModel):
     serial_port: str | None = None
     baudrate: int | None = Field(default=None, ge=1200, le=921600)
     auto_connect: bool | None = None
+    web_prefs: dict[str, str | bool | int | float] | None = Field(default=None, max_length=40)
 
 
 def _decode_image(value: str) -> Image.Image:
@@ -145,6 +155,45 @@ def _decode_image(value: str) -> Image.Image:
 def _qr_svg(data: str) -> str:
     image = qrcode.make(data, image_factory=SvgPathImage, border=2)
     return image.to_string(encoding="unicode")
+
+
+# Web app setting -> print request field.
+_STYLE_PREFS = {
+    "fontFamily": "font_family",
+    "fontSize": "font_size",
+    "fontWeight": "font_weight",
+    "textAlign": "text_align",
+    "letterSpacing": "letter_spacing",
+    "lineSpacing": "line_spacing",
+    "orientation": "orientation",
+    "autoFooter": "auto_footer",
+    "photoMode": "photo_mode",
+}
+
+
+def _with_saved_style(payload: PrintPayload, config: Config) -> PrintPayload:
+    if not payload.saved_style:
+        return payload
+    values = {
+        field: config.web_prefs[pref]
+        for pref, field in _STYLE_PREFS.items()
+        if config.web_prefs.get(pref) not in (None, "") and field not in payload.model_fields_set
+    }
+    try:
+        return PrintPayload.model_validate({**payload.model_dump(exclude_unset=True), **values})
+    except ValidationError:
+        return payload  # Stale settings should not stop a print.
+
+
+def _reusable(payload: PrintPayload) -> dict[str, Any] | None:
+    """What to keep so the print can be repeated or edited later."""
+    if len(payload.image_base64 or "") > 4 * 1024 * 1024:
+        return None
+    # Darkness and feed are left out so a reprint uses the current settings.
+    return payload.model_dump(
+        mode="json",
+        exclude={"copies", "dry_run", "min_height", "darkness", "density", "feed_dots", "saved_style"},
+    )
 
 
 def _request_from_payload(payload: PrintPayload, config: Config) -> PrintRequest:
@@ -207,10 +256,12 @@ def create_app(
 
     font_dir = (data_dir or DATA_DIR) / "fonts"
     manager = PrinterManager(cfg)
+    queue = PrintQueue(manager)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.manager = manager
+        queue.start()
         if cfg.phone_access or is_exposed(cfg):
             try:
                 await phone.start()
@@ -239,6 +290,7 @@ def create_app(
         if task:
             task.cancel()
         await phone.stop()
+        await queue.stop()
         await manager.close()
 
     app = FastAPI(
@@ -332,8 +384,6 @@ def create_app(
     async def preview(payload: PrintPayload) -> Response:
         request = _request_from_payload(payload, cfg)
         try:
-            from .render import render
-
             rendered = render(request)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -352,16 +402,50 @@ def create_app(
 
     @app.post("/api/print")
     async def print_job(payload: PrintPayload) -> dict[str, Any]:
+        payload = _with_saved_style(payload, cfg)
         request = _request_from_payload(payload, cfg)
         try:
             result = await manager.print_request(
                 request,
                 dry_run=payload.dry_run,
                 copies=payload.copies,
+                payload=_reusable(payload),
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return result
+
+    def enqueue(payload: PrintPayload) -> dict[str, Any]:
+        payload = _with_saved_style(payload, cfg)
+        try:
+            # Render once now so mistakes are reported straight away.
+            render(_request_from_payload(payload, cfg))
+            item = queue.add(
+                QueuedPrint(
+                    title=payload.title or "",
+                    make_request=lambda: _request_from_payload(payload, cfg),
+                    copies=payload.copies,
+                    payload=_reusable(payload),
+                )
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return item.as_dict()
+
+    @app.post("/api/queue")
+    async def queue_print(payload: PrintPayload) -> dict[str, Any]:
+        """Print as soon as the printer is ready, waiting for it if it is asleep."""
+        return enqueue(payload)
+
+    @app.get("/api/queue")
+    async def list_queue() -> dict[str, Any]:
+        return {"items": queue.list()}
+
+    @app.delete("/api/queue/{item_id}")
+    async def cancel_queued(item_id: str) -> dict[str, Any]:
+        if not queue.cancel(item_id):
+            raise HTTPException(status_code=409, detail="That print has already started or finished.")
+        return {"ok": True}
 
     @app.get("/api/history")
     async def history(limit: int = Query(default=24, ge=1, le=200)) -> dict[str, Any]:
@@ -374,6 +458,33 @@ def create_app(
             raise HTTPException(status_code=404, detail="Job not found")
         _record, path = found
         return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+    def stored_payload(job_id: str) -> dict[str, Any]:
+        stored = manager.history.payload(job_id)
+        if stored is None:
+            raise HTTPException(status_code=404, detail="This print can’t be repeated.")
+        return stored
+
+    @app.get("/api/jobs/{job_id}/request")
+    async def job_request(job_id: str) -> dict[str, Any]:
+        return stored_payload(job_id)
+
+    @app.post("/api/jobs/{job_id}/print")
+    async def reprint(job_id: str) -> dict[str, Any]:
+        return enqueue(PrintPayload.model_validate(stored_payload(job_id)))
+
+    @app.patch("/api/jobs/{job_id}")
+    async def patch_job(job_id: str, payload: JobPatch) -> dict[str, Any]:
+        record = manager.history.set_saved(job_id, payload.saved)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return record.as_dict()
+
+    @app.delete("/api/jobs/{job_id}")
+    async def delete_job(job_id: str) -> dict[str, Any]:
+        if not manager.history.delete(job_id):
+            raise HTTPException(status_code=404, detail="Job not found")
+        return {"ok": True}
 
     @app.get("/api/diagnostics")
     async def diagnostics() -> dict[str, Any]:

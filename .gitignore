@@ -13,3 +13,4 @@ build/
 *.png
 !assets/**/*.png
 !src/thermal/web/icon.png
+!mac/icon.png

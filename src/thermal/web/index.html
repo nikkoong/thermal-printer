@@ -13,13 +13,14 @@
     <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
     <link rel="icon" href="/icon.png" />
     <link rel="apple-touch-icon" href="/icon.png" />
-    <link rel="stylesheet" href="/style.css?v=8" />
+    <link rel="stylesheet" href="/style.css?v=9" />
   </head>
   <body>
     <!-- Icons -->
     <svg width="0" height="0" style="position: absolute" aria-hidden="true">
       <symbol id="i-new" viewBox="0 0 24 24"><path d="M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5M18.5 3.5a1.8 1.8 0 0 1 2.5 2.5L13 14l-3.5 1 1-3.5z" /></symbol>
       <symbol id="i-history" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></symbol>
+      <symbol id="i-gallery" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5" /><rect x="13" y="4" width="7" height="7" rx="1.5" /><rect x="4" y="13" width="7" height="7" rx="1.5" /><rect x="13" y="13" width="7" height="7" rx="1.5" /></symbol>
       <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5" /><path d="M10.5 5h3" /></symbol>
       <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 18c3-9 6-13 8-12s-4 9-1 10 4-5 6-4 0 4 3 4" /></symbol>
       <symbol id="i-line" viewBox="0 0 24 24"><path d="M5 19 19 5" /></symbol>
@@ -46,6 +47,7 @@
       </button>
       <div class="toolbar-actions">
         <button id="newBtn" type="button" class="icon-button" aria-label="New note" title="New note"><svg><use href="#i-new" /></svg></button>
+        <button id="galleryBtn" type="button" class="icon-button" aria-label="Gallery" title="Gallery"><svg><use href="#i-gallery" /></svg></button>
         <button id="historyBtn" type="button" class="icon-button" aria-label="Recent prints" title="Recent prints"><svg><use href="#i-history" /></svg></button>
         <button id="phoneBtn" type="button" class="icon-button" aria-label="Print from your phone" title="Print from your phone" hidden><svg><use href="#i-phone" /></svg></button>
       </div>
@@ -148,6 +150,11 @@
         </div>
 
         <div class="print-bar">
+          <div id="queueBar" class="queue-bar" role="status" hidden>
+            <span class="spinner" aria-hidden="true"></span>
+            <div class="queue-text"><span id="queueTitle" class="strong"></span><span id="queueText" class="sub"></span></div>
+            <button id="queueCancel" type="button" class="link">Cancel</button>
+          </div>
           <div class="stepper" role="group" aria-label="Copies">
             <button id="copiesDown" type="button" aria-label="Fewer copies">−</button>
             <output id="copies">1 copy</output>
@@ -259,10 +266,29 @@
     </dialog>
 
     <dialog id="historySheet" class="sheet" aria-labelledby="historyTitle">
-      <header><button id="historyBack" type="button" class="link" hidden>Back</button><h2 id="historyTitle">Recent Prints</h2><button type="button" class="link strong" data-close>Done</button></header>
+      <header><button id="historyBack" type="button" class="link back" hidden>Back</button><h2 id="historyTitle">Recent Prints</h2><button type="button" class="link strong" data-close>Done</button></header>
       <div class="sheet-body">
         <div id="historyList" class="history-grid"></div>
-        <div id="historyDetail" class="history-detail" hidden><img id="historyImage" alt="" /></div>
+        <div id="historyDetail" class="history-detail" hidden>
+          <img id="historyImage" alt="" />
+          <button id="jobPrint" type="button" class="primary wide">Print Again</button>
+          <div class="group">
+            <div class="row"><button id="jobEdit" type="button" class="link">Edit</button></div>
+            <div class="row"><button id="jobSave" type="button" class="link">Save</button></div>
+            <div class="row"><button id="jobDelete" type="button" class="link destructive">Delete</button></div>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="gallerySheet" class="sheet" aria-labelledby="galleryTitle">
+      <header><button id="galleryBack" type="button" class="link back" hidden>Back</button><h2 id="galleryTitle">Gallery</h2><button type="button" class="link strong" data-close>Done</button></header>
+      <div class="sheet-body">
+        <div id="galleryList" class="gallery-grid"></div>
+        <form id="galleryForm" hidden>
+          <div id="galleryFields" class="group"></div>
+          <button type="submit" class="primary wide">Make It</button>
+        </form>
       </div>
     </dialog>
 
@@ -294,6 +320,7 @@
 
     <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-    <script src="/app.js?v=8"></script>
+    <script src="/gallery.js?v=9"></script>
+    <script src="/app.js?v=9"></script>
   </body>
 </html>
