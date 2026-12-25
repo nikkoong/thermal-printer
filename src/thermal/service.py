@@ -9,15 +9,27 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
+import qrcode
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageFont
 from pydantic import BaseModel, Field
+from qrcode.image.svg import SvgPathImage
 
 from . import __version__
 from .config import CONFIG_PATH, DATA_DIR, Config
+from .darkness import LEVELS, MAX_DARKNESS, MIN_DARKNESS, from_density
+from .phone import (
+    AccessMiddleware,
+    PhoneServer,
+    ensure_key,
+    is_exposed,
+    is_local,
+    new_key,
+    phone_urls,
+)
 from .printer import PrinterManager
 from .render import STYLES, PrintRequest, TextStyle
 from .transports import TransportError
@@ -36,6 +48,7 @@ RENDER_FEATURES = [
     "min_height",
     "auto_footer",
     "photo_mode",
+    "darkness",
 ]
 
 
@@ -58,7 +71,8 @@ class PrintPayload(BaseModel):
     invert_image: bool = False
     copies: int = Field(default=1, ge=1, le=5)
     dry_run: bool = False
-    density: int | None = Field(default=None, ge=0, le=2)
+    darkness: int | None = Field(default=None, ge=MIN_DARKNESS, le=MAX_DARKNESS)
+    density: int | None = Field(default=None, ge=0, le=2, description="Old name for darkness.")
     feed_dots: int | None = Field(default=None, ge=0, le=255)
     label_mode: bool | None = None
     source: str | None = Field(default="web", max_length=100)
@@ -87,13 +101,18 @@ class ConnectPayload(BaseModel):
     persist: bool = True
 
 
+class PhonePayload(BaseModel):
+    enabled: bool
+    reset: bool = False
+
+
 class ConfigPatch(BaseModel):
     transport: str | None = None
     protocol: str | None = None
     device_name: str | None = None
     device_address: str | None = None
     width_px: int | None = Field(default=None, ge=128, le=832)
-    density: int | None = Field(default=None, ge=0, le=2)
+    darkness: int | None = Field(default=None, ge=MIN_DARKNESS, le=MAX_DARKNESS)
     feed_dots: int | None = Field(default=None, ge=0, le=255)
     label_mode: bool | None = None
     chunk_size: int | None = Field(default=None, ge=20, le=512)
@@ -123,8 +142,16 @@ def _decode_image(value: str) -> Image.Image:
         raise HTTPException(status_code=422, detail=f"Could not decode image: {exc}") from exc
 
 
+def _qr_svg(data: str) -> str:
+    image = qrcode.make(data, image_factory=SvgPathImage, border=2)
+    return image.to_string(encoding="unicode")
+
+
 def _request_from_payload(payload: PrintPayload, config: Config) -> PrintRequest:
     image = _decode_image(payload.image_base64) if payload.image_base64 else None
+    darkness = payload.darkness
+    if darkness is None:
+        darkness = config.darkness if payload.density is None else from_density(payload.density)
     return PrintRequest(
         message=payload.message,
         title=payload.title,
@@ -134,7 +161,7 @@ def _request_from_payload(payload: PrintPayload, config: Config) -> PrintRequest
         image=image,
         invert_image=payload.invert_image,
         width_px=config.width_px,
-        density=config.density if payload.density is None else payload.density,
+        darkness=darkness,
         feed_dots=config.feed_dots if payload.feed_dots is None else payload.feed_dots,
         label_mode=config.label_mode if payload.label_mode is None else payload.label_mode,
         source=payload.source,
@@ -184,6 +211,11 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.manager = manager
+        if cfg.phone_access or is_exposed(cfg):
+            try:
+                await phone.start()
+            except OSError as exc:
+                log.warning("Phone access is unavailable: %s", exc)
         if cfg.transport == "mock" or (cfg.auto_connect and (cfg.device_name or cfg.device_address)):
             async def connect_later() -> None:
                 await asyncio.sleep(0.2)
@@ -206,6 +238,7 @@ def create_app(
         task = getattr(app.state, "connect_task", None)
         if task:
             task.cancel()
+        await phone.stop()
         await manager.close()
 
     app = FastAPI(
@@ -224,6 +257,8 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.add_middleware(AccessMiddleware, config=cfg)
+    phone = PhoneServer(app, cfg)
 
     @app.exception_handler(TransportError)
     async def transport_error_handler(_request: Request, exc: TransportError) -> JSONResponse:
@@ -270,7 +305,7 @@ def create_app(
         return {"ok": True}
 
     @app.get("/api/config")
-    async def get_config() -> dict[str, Any]:
+    async def get_config(request: Request) -> dict[str, Any]:
         return {
             "config": cfg.public(),
             "config_path": str(CONFIG_PATH),
@@ -278,17 +313,18 @@ def create_app(
             "styles": list(STYLES),
             "version": __version__,
             "features": RENDER_FEATURES,
+            "darkness_levels": {number: item.name for number, item in LEVELS.items()},
+            "local": is_local(request.scope),
         }
 
     @app.patch("/api/config")
     async def patch_config(payload: ConfigPatch) -> dict[str, Any]:
         values = payload.model_dump(exclude_none=True)
-        merged = cfg.merged(values)
         for key, value in values.items():
             setattr(cfg, key, value)
         try:
-            merged.save()
-        except OSError as exc:
+            cfg.save_values(values)
+        except (OSError, ValueError) as exc:
             raise HTTPException(status_code=500, detail=f"Could not save config: {exc}") from exc
         return {"ok": True, "config": cfg.public(), "config_path": str(CONFIG_PATH)}
 
@@ -307,7 +343,7 @@ def create_app(
             headers={
                 "X-Print-Width": str(rendered.width),
                 "X-Print-Height": str(rendered.height),
-                "X-Print-Density": str(request.density),
+                "X-Print-Darkness": str(request.darkness),
                 "X-Print-Feed": str(request.feed_dots),
                 "X-Print-Mode": "photo" if rendered.image.mode != "1" else "mono",
                 "Cache-Control": "no-store",
@@ -442,6 +478,62 @@ def create_app(
             "family": (family or stem).strip(),
             "file": target.name,
         }
+
+    def require_local(request: Request) -> None:
+        if not is_local(request.scope):
+            raise HTTPException(
+                status_code=403,
+                detail="Phone access can only be changed on the computer running Thermal.",
+            )
+
+    def phone_state() -> dict[str, Any]:
+        enabled = phone.running or is_exposed(cfg)
+        urls = phone_urls(cfg) if enabled else []
+        return {"enabled": enabled, "urls": urls, "qr": _qr_svg(urls[0]) if urls else None}
+
+    @app.get("/api/phone")
+    async def get_phone(request: Request) -> dict[str, Any]:
+        require_local(request)
+        return phone_state()
+
+    @app.post("/api/phone")
+    async def set_phone(payload: PhonePayload, request: Request) -> dict[str, Any]:
+        require_local(request)
+        if payload.reset:
+            cfg.access_key = new_key()
+            cfg.save_values({"access_key": cfg.access_key})
+        try:
+            if payload.enabled:
+                await phone.start()
+            else:
+                await phone.stop()
+        except OSError as exc:
+            raise HTTPException(
+                status_code=503, detail=f"Could not open the network port: {exc}"
+            ) from exc
+        cfg.phone_access = payload.enabled
+        cfg.save_values({"phone_access": payload.enabled})
+        return phone_state()
+
+    @app.get("/manifest.webmanifest")
+    async def manifest(request: Request) -> JSONResponse:
+        # A Home Screen app on iOS does not share Safari's cookies, so it opens the pairing
+        # link itself.  Only devices that already have the key can read this.
+        start = "/" if is_local(request.scope) else f"/?key={ensure_key(cfg)}"
+        return JSONResponse(
+            {
+                "name": "Thermal",
+                "short_name": "Thermal",
+                "start_url": start,
+                "scope": "/",
+                "display": "standalone",
+                "background_color": "#f2f2f7",
+                "theme_color": "#f2f2f7",
+                "icons": [{"src": "/icon.png", "sizes": "512x512", "type": "image/png"}],
+            },
+            media_type="application/manifest+json",
+            headers={"Cache-Control": "no-store"},
+        )
 
     if WEB_DIR.exists():
         app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")

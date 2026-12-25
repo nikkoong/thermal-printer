@@ -1,50 +1,61 @@
 const $ = (id) => document.getElementById(id);
 
 const PREFS_KEY = "thermal.web.prefs.v2";
+const DRAFT_KEY = "thermal.web.draft";
 const DEFAULT_FONT_FAMILY = "Baskerville";
+const DOTS_PER_MM = 8;
 const CLOSED_TOOLS = new Set(["rect", "ellipse", "triangle"]);
+const PLACEHOLDERS = {
+  note: "Write something…",
+  task: "Buy milk\nCall the dentist\nTake a walk",
+  receipt: "Coffee  $4.50\nBagel  $3.00\n\nPut two spaces before each price.",
+  quote: "Something worth remembering…",
+  sticker: "BIG\nWORDS",
+};
 
 const state = {
   config: null,
   status: null,
   devices: [],
-  samples: [],
   imageBase64: null,
   previewUrl: null,
   previewKey: "",
   previewTimer: null,
   previewRequest: 0,
   previewDims: { w: 0, h: 0 },
+  configTimer: null,
+  pendingConfig: {},
   busy: false,
+  copies: 1,
   fonts: [],
   savedFontFamily: "",
   hasSavedPrefs: false,
-  orientation: "horizontal",
   drawMode: false,
   drawTool: "pen",
-  drawRoom: 640,
   drawings: [],
   redo: [],
   activeShape: null,
   textInput: null,
 };
 
+// ---------------------------------------------------------------------------
+// Helpers
+
 function clamp(value, low, high) {
   return Math.max(low, Math.min(high, value));
 }
 
-function setMessage(text, kind = "") {
-  const box = $("messageBox");
-  box.textContent = text || "";
-  box.className = "message" + (kind ? ` ${kind}` : "");
+function choice(name) {
+  return document.querySelector(`input[name="${name}"]:checked`).value;
 }
 
-function escapeHtml(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+function setChoice(name, value) {
+  const input = document.querySelector(`input[name="${name}"][value="${value}"]`);
+  if (input) input.checked = true;
+}
+
+function plural(count, noun) {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
 async function readError(response) {
@@ -58,14 +69,58 @@ async function readError(response) {
   }
 }
 
-async function api(path, options = {}) {
-  const response = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
+async function request(path, options = {}) {
+  let response;
+  try {
+    response = await fetch(path, options);
+  } catch {
+    throw new Error("Can’t reach Thermal. Make sure it’s running on your computer.");
+  }
   if (!response.ok) throw new Error(await readError(response));
-  return response.json();
+  return response;
 }
+
+async function api(path, body, method = "POST") {
+  const options = body === undefined
+    ? {}
+    : { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  return (await request(path, options)).json();
+}
+
+let toastTimer = null;
+function toast(text) {
+  $("toast").textContent = text;
+  $("toast").classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $("toast").classList.remove("show"), 2600);
+}
+
+/** Show an alert and resolve to the id of the button that was pressed. */
+function showAlert(title, text, buttons = [{ id: "ok", label: "OK" }]) {
+  const dialog = $("alert");
+  if (dialog.open) dialog.close("");
+  $("alertTitle").textContent = title;
+  $("alertText").textContent = text;
+  $("alertButtons").replaceChildren(
+    ...buttons.map(({ id, label, destructive }) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      if (destructive) button.className = "destructive";
+      button.addEventListener("click", () => dialog.close(id));
+      return button;
+    })
+  );
+  dialog.returnValue = "";
+  dialog.showModal();
+  $("alertButtons").lastElementChild.focus();
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue), { once: true });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// The print request
 
 function drawingPayload() {
   return state.drawings.map((shape) => ({
@@ -79,28 +134,27 @@ function drawingPayload() {
 }
 
 function payload(extra = {}) {
-  const customFooter = $("footer").value.trim();
+  const footer = $("footer").value.trim();
   const autoFooter = $("autoFooter").checked;
   return {
     message: $("message").value,
     title: $("title").value.trim() || null,
-    style: $("style").value,
-    // The empty-string footer also suppresses the stamp on older servers.
-    footer: customFooter || (autoFooter ? null : ""),
+    style: choice("style"),
+    // The empty-string footer also suppresses the date.
+    footer: footer || (autoFooter ? null : ""),
     qr: $("qr").value.trim() || null,
     image_base64: state.imageBase64,
-    invert_image: false,
     auto_footer: autoFooter,
     photo_mode: $("photoMode").checked,
-    density: Number($("density").value),
+    darkness: Number($("darkness").value),
     feed_dots: Number($("feed").value),
     label_mode: $("labelMode").checked,
-    source: "web",
-    orientation: state.orientation,
+    source: null,
+    orientation: choice("orientation"),
     font_family: $("fontFamily").value || null,
     font_size: Number($("fontSize").value),
     font_weight: Number($("fontWeight").value),
-    text_align: $("textAlign").value,
+    text_align: choice("textAlign"),
     letter_spacing: Number($("letterSpacing").value),
     line_spacing: Number($("lineSpacing").value),
     drawings: drawingPayload(),
@@ -118,10 +172,8 @@ function hasContent() {
   );
 }
 
-function setImageBase64(value) {
-  state.imageBase64 = value;
-  $("clearImage").hidden = !value;
-}
+// ---------------------------------------------------------------------------
+// Preview
 
 function clearPreview() {
   state.previewRequest += 1;
@@ -133,65 +185,49 @@ function clearPreview() {
   $("preview").removeAttribute("src");
   $("previewEmpty").hidden = false;
   $("downloadLink").hidden = true;
-  $("previewMeta").textContent = "waiting";
   $("previewSize").textContent = "";
   $("drawCanvas").hidden = true;
-  updateFeedStrip(false);
+  updateFeedStrip();
 }
 
-function updateFeedStrip(visible = !$("preview").hidden) {
-  const strip = $("feedStrip");
+function updateFeedStrip() {
   const feed = Number($("feed").value) || 0;
-  if (!visible || feed <= 0) {
-    strip.hidden = true;
-    return;
-  }
-  strip.hidden = false;
-  strip.style.height = `${Math.min(90, Math.max(8, feed / 2.2))}px`;
-  strip.dataset.label = `feed ${feed} dots`;
+  const { w } = state.previewDims;
+  $("feedStrip").hidden = !w || !feed;
+  // Same scale as the preview: a percentage padding is relative to the paper's width.
+  if (w) $("feedStrip").style.paddingTop = `${(feed / w) * 100}%`;
 }
 
-function updateDrawUi() {
-  const count = state.drawings.length;
-  $("drawCount").textContent = count
-    ? `${count} stroke${count === 1 ? "" : "s"} · prints in black`
-    : state.drawMode
-      ? "No strokes yet. Pick a tool and draw on the paper."
-      : "";
-
-  $("drawCanvas").hidden = !state.drawMode || !state.previewDims.w;
-  $("drawModeBtn").textContent = state.drawMode ? "Done" : "Draw";
-  $("drawModeBtn").classList.toggle("active", state.drawMode);
-  document.body.classList.toggle("drawing", state.drawMode);
-
-  for (const button of $("drawTools").querySelectorAll("button[data-tool]")) {
-    button.classList.toggle("active", button.dataset.tool === state.drawTool);
+/** Leave room to keep drawing below whatever has been drawn so far. */
+function drawingRoom() {
+  let lowest = 0;
+  for (const shape of state.drawings) {
+    for (const point of shape.points) lowest = Math.max(lowest, point[1]);
   }
-  $("fillShape").disabled = !CLOSED_TOOLS.has(state.drawTool);
+  return clamp(Math.ceil((lowest * 384 + 240) / 80) * 80, 560, 6000);
 }
 
 async function refreshPreview(force = false) {
+  updatePrintButton();
   if (!hasContent() && !state.drawMode) {
     clearPreview();
     return;
   }
-  const body = payload({ min_height: state.drawMode ? state.drawRoom : 0 });
-  const key = JSON.stringify(body);
-  if (!force && key === state.previewKey) return;
+  const body = JSON.stringify(payload({ min_height: state.drawMode ? drawingRoom() : 0 }));
+  if (!force && body === state.previewKey) return;
   const requestId = ++state.previewRequest;
 
   try {
-    const response = await fetch("/api/preview", {
+    const response = await request("/api/preview", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: key,
+      body,
     });
-    if (!response.ok) throw new Error(await readError(response));
     const blob = await response.blob();
     if (requestId !== state.previewRequest) return;
     if (state.previewUrl) URL.revokeObjectURL(state.previewUrl);
     state.previewUrl = URL.createObjectURL(blob);
-    state.previewKey = key;
+    state.previewKey = body;
     state.previewDims = {
       w: Number(response.headers.get("X-Print-Width")) || 0,
       h: Number(response.headers.get("X-Print-Height")) || 0,
@@ -199,366 +235,527 @@ async function refreshPreview(force = false) {
     $("preview").src = state.previewUrl;
     $("preview").hidden = false;
     $("previewEmpty").hidden = true;
-    const density = response.headers.get("X-Print-Density");
-    const feed = response.headers.get("X-Print-Feed");
-    const printMode = response.headers.get("X-Print-Mode");
-    const hardware = [];
-    if (density !== null) hardware.push(`density ${density}`);
-    if (feed !== null) hardware.push(`feed ${feed} dots`);
-    const depth = printMode === "photo" ? "4-bit grayscale" : "1-bit";
-    $("previewMeta").textContent = `${state.previewDims.w} × ${state.previewDims.h} px`;
-    $("previewSize").textContent =
-      `${state.previewDims.w} × ${state.previewDims.h} px · ${depth}` +
-      (hardware.length ? ` · ${hardware.join(" · ")}` : "");
-    const link = $("downloadLink");
-    link.href = state.previewUrl;
-    link.download = `thermal-${Date.now()}.png`;
-    link.hidden = false;
-    updateFeedStrip(true);
-    if (state.drawMode) $("drawCanvas").hidden = false;
+    const length = (state.previewDims.h + Number($("feed").value)) / DOTS_PER_MM / 10;
+    $("previewSize").textContent = state.drawMode ? "" : `${length.toFixed(1)} cm of paper`;
+    $("downloadLink").href = state.previewUrl;
+    $("downloadLink").download = `${$("title").value.trim() || "Thermal print"}.png`;
+    $("downloadLink").hidden = state.drawMode;
+    updateFeedStrip();
     redrawOverlay();
   } catch (error) {
     if (requestId !== state.previewRequest) return;
-    setMessage(`Preview error: ${error.message}`, "err");
+    $("previewSize").textContent = error.message;
   }
 }
 
 function schedulePreview() {
   clearTimeout(state.previewTimer);
-  state.previewTimer = setTimeout(() => refreshPreview(), 260);
+  state.previewTimer = setTimeout(refreshPreview, 200);
 }
 
-function setBusy(busy) {
-  state.busy = busy;
-  for (const id of ["printBtn", "dryRunBtn", "previewBtn"]) {
-    $(id).disabled = busy;
-  }
+// ---------------------------------------------------------------------------
+// Printing
+
+function updatePrintButton() {
+  $("printBtn").disabled = state.busy || !hasContent();
+  $("printBtn").textContent = state.busy ? "Printing…" : "Print";
 }
 
-async function printNow(dryRun = false) {
-  if (state.busy) return;
-  if (!hasContent()) {
-    setMessage("Write or draw something first.", "err");
-    return;
-  }
-  setBusy(true);
-  setMessage(dryRun ? "Saving preview…" : "Sending to printer…");
+function setCopies(count) {
+  state.copies = clamp(count, 1, 5);
+  $("copies").textContent = state.copies === 1 ? "1 copy" : `${state.copies} copies`;
+  $("copiesDown").disabled = state.copies === 1;
+  $("copiesUp").disabled = state.copies === 5;
+}
+
+async function printNow() {
+  if (state.busy || !hasContent()) return;
+  state.busy = true;
+  updatePrintButton();
+  let failure = null;
   try {
-    const result = await api("/api/print", {
-      method: "POST",
-      body: JSON.stringify(payload({ dry_run: dryRun, copies: 1 })),
-    });
-    if (dryRun) {
-      setMessage("Preview saved to history. Nothing was sent to the printer.", "ok");
-    } else {
-      const elapsed = result?.job?.duration_ms ?? 0;
-      const transport = result?.job?.transport ?? "printer";
-      setMessage(`Printed on ${transport} in ${elapsed} ms.`, "ok");
-    }
-    await Promise.all([loadHistory(), refreshStatus()]);
-    await refreshPreview(true);
+    const result = await api("/api/print", payload({ copies: state.copies }));
+    toast(result.job.transport === "mock" ? "Practice print saved" : "Printed");
+    setCopies(1);
   } catch (error) {
-    setMessage(`${dryRun ? "Save" : "Print"} failed: ${error.message}`, "err");
+    failure = error.message.replace(/^Print failed: /, "").replace(/\.? Preview saved at \S+$/, "");
   } finally {
-    setBusy(false);
+    state.busy = false;
+    updatePrintButton();
+  }
+  refreshStatus();
+  if (failure) {
+    const pressed = await showAlert("Couldn’t Print", failure, [
+      { id: "printer", label: "Printer…" },
+      { id: "ok", label: "OK" },
+    ]);
+    if (pressed === "printer") openPrinter();
   }
 }
 
-function statusClass(status) {
-  if (!status?.connected) return "offline";
-  if (status.mock) return "mock";
-  if (status.status?.paper_empty || status.status?.cover_open || status.status?.overheating) return "error";
-  return "online";
+// ---------------------------------------------------------------------------
+// Printer status and connection
+
+/** One plain-language summary: { tone, text }. */
+function describeStatus() {
+  const status = state.status;
+  if (!status) return { tone: "", text: "Checking printer…" };
+  if (status.unreachable) return { tone: "problem", text: "Thermal isn’t running" };
+  if (!status.connected) return { tone: "", text: "Not connected" };
+  if (status.mock) return { tone: "ready", text: "Practice printer" };
+  const detail = status.status || {};
+  if (detail.paper_empty || detail.error === "no paper") return { tone: "problem", text: "Out of paper" };
+  if (detail.cover_open) return { tone: "problem", text: "Cover open" };
+  if (detail.overheating || detail.error === "overheated") return { tone: "problem", text: "Too hot" };
+  if (detail.low_battery || detail.error === "low battery") return { tone: "problem", text: "Low battery" };
+  if (detail.error) return { tone: "problem", text: "Needs attention" };
+  return { tone: "ready", text: "Ready" };
 }
 
-function statusLabel(status) {
-  if (!status?.connected) return "offline";
-  if (status.mock) return "mock printer";
-  if (status.status?.paper_empty) return "paper empty";
-  if (status.status?.cover_open) return "cover open";
-  if (status.status?.overheating) return "overheating";
-  return "online";
+function savedPrinter() {
+  const config = state.config?.config || {};
+  return config.device_name || config.device_address || null;
+}
+
+function canLeavePractice() {
+  return state.status?.transport === "mock" && Boolean(savedPrinter());
+}
+
+function detailRow(label, value) {
+  const row = document.createElement("div");
+  row.className = "row";
+  const name = document.createElement("span");
+  name.className = "row-label";
+  name.textContent = label;
+  const text = document.createElement("span");
+  text.className = "row-value";
+  text.textContent = value;
+  row.append(name, text);
+  return row;
 }
 
 function renderStatus() {
   const status = state.status || {};
-  const pill = $("statusPill");
-  pill.className = `pill ${statusClass(status)}`;
-  pill.textContent = statusLabel(status);
-  $("battery").textContent =
-    status.battery !== undefined && status.battery !== null ? `${status.battery}%` : "";
-  $("connectBtn").textContent = status.connected ? "Disconnect" : "Connect";
-  $("transportLabel").textContent = status.transport || state.config?.config?.transport || "local bridge";
+  const { tone, text } = describeStatus();
+  $("statusDot").className = `dot ${tone}`;
+  const battery = status.connected && !status.mock && status.battery != null ? ` · ${status.battery}%` : "";
+  $("statusText").textContent = text + battery;
 
   const info = status.info || {};
-  const lines = [];
-  lines.push(`<b>${escapeHtml(status.label || "Not connected")}</b>`);
-  if (status.transport) lines.push(`transport: ${escapeHtml(status.transport)}`);
-  if (status.status_text) lines.push(`status: ${escapeHtml(status.status_text)}`);
-  if (status.battery !== undefined && status.battery !== null) lines.push(`battery: ${status.battery}%`);
-  if (info.model) lines.push(`model: ${escapeHtml(info.model)}`);
-  if (info.firmware) lines.push(`firmware: ${escapeHtml(info.firmware)}`);
-  if (status.last_error) lines.push(`<span style="color:var(--red)">${escapeHtml(status.last_error)}</span>`);
-  $("printerInfo").innerHTML = lines.join("<br />");
+  const name = status.mock ? "Practice Printer" : info.model || savedPrinter() || "No printer yet";
+  $("printerName").textContent = name;
+  $("printerState").textContent = status.mock && status.connected ? "Ready" : text;
+  const rows = [];
+  if (status.connected && !status.mock) {
+    if (status.battery != null) rows.push(detailRow("Battery", `${status.battery}%`));
+    if (info.firmware) rows.push(detailRow("Firmware", info.firmware));
+  }
+  $("printerDetails").replaceChildren(...rows);
+  $("connectBtn").textContent = canLeavePractice()
+    ? `Use ${savedPrinter()}`
+    : status.connected ? "Disconnect" : "Connect";
+  $("connectBtn").parentElement.hidden = !status.connected && !savedPrinter();
+  $("printerHint").textContent =
+    !status.connected && savedPrinter() ? "Thermal reconnects by itself when you print. Wake the printer first." : "";
+  $("labelModeRow").hidden = info.model === "MXW01" || state.config?.config?.protocol === "mxw01";
 }
 
 async function refreshStatus() {
   try {
     state.status = await api("/api/status");
+  } catch {
+    state.status = { connected: false, unreachable: true };
+  }
+  renderStatus();
+}
+
+async function connect(body, button) {
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = "Connecting…";
+  try {
+    state.status = await api("/api/connect", body);
+    state.config = await api("/api/config");
+    $("deviceList").replaceChildren();
     renderStatus();
   } catch (error) {
-    state.status = { connected: false, last_error: error.message };
-    renderStatus();
+    showAlert("Couldn’t Connect", error.message);
+    refreshStatus();
+  } finally {
+    button.disabled = false;
+    if (button !== $("connectBtn")) button.textContent = label;
+    else renderStatus();
   }
+}
+
+async function toggleConnection() {
+  if (canLeavePractice()) {
+    await connect({ transport: "ble", persist: false }, $("connectBtn"));
+    return;
+  }
+  if (!state.status?.connected) {
+    await connect({ persist: false }, $("connectBtn"));
+    return;
+  }
+  try {
+    await api("/api/disconnect", {});
+  } catch (error) {
+    showAlert("Couldn’t Disconnect", error.message);
+  }
+  refreshStatus();
 }
 
 function renderDevices() {
-  const list = $("deviceList");
-  list.replaceChildren();
-  if (!state.devices.length) return;
-  for (const device of state.devices) {
-    const row = document.createElement("div");
-    row.className = "device";
-    const meta = document.createElement("div");
-    const name = document.createElement("div");
-    name.className = "name";
-    name.textContent = device.name || "(unnamed)";
-    if (device.likely_printer) {
-      const badge = document.createElement("span");
-      badge.className = "badge";
-      badge.textContent = "likely";
-      name.appendChild(badge);
-    }
-    const addr = document.createElement("div");
-    addr.className = "addr";
-    addr.textContent = `${device.address}${device.rssi != null ? ` · ${device.rssi} dBm` : ""}`;
-    meta.append(name, addr);
-    const button = document.createElement("button");
-    button.textContent = "Connect";
-    button.addEventListener("click", () => connectDevice(device));
-    row.append(meta, button);
-    list.appendChild(row);
-  }
+  // Everything with Bluetooth shows up in a scan, so only fall back to the full list
+  // when nothing looks like a printer.
+  const likely = state.devices.filter((device) => device.likely_printer);
+  const named = state.devices.filter((device) => device.name && device.name !== "(unnamed)");
+  const shown = likely.length ? likely : named;
+  $("deviceList").replaceChildren(
+    ...shown.map((device) => {
+      const row = detailRow(device.name || "Unnamed device", "");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "link";
+      button.textContent = "Connect";
+      button.addEventListener("click", () =>
+        connect(
+          { transport: "ble", address: device.address, name: device.name === "(unnamed)" ? null : device.name },
+          button
+        )
+      );
+      row.lastElementChild.replaceWith(button);
+      return row;
+    })
+  );
+  if (!shown.length) $("deviceList").replaceChildren(detailRow("No printers found", ""));
 }
 
 async function scan() {
-  setMessage("Scanning for Bluetooth printers…");
+  if ($("scanBtn").disabled) return;
+  $("scanBtn").disabled = true;
+  $("scanBtn").textContent = "Searching…";
   $("deviceList").replaceChildren();
   try {
-    const result = await api("/api/devices?timeout=8");
-    state.devices = result.devices || [];
+    state.devices = (await api("/api/devices?timeout=8")).devices || [];
     renderDevices();
-    if (!state.devices.length) {
-      setMessage("No BLE devices found. Wake the printer, turn off the phone app, and try again.", "err");
-    } else if (!state.devices.some((d) => d.likely_printer)) {
-      setMessage(
-        `Found ${state.devices.length} device(s), but no obvious printer. Look for "MXW01" or "C&Co 3128_BLE", or try waking the printer and scanning again.`,
-        "err"
-      );
-    } else {
-      const likely = state.devices.filter((d) => d.likely_printer).length;
-      setMessage(`Found ${state.devices.length} device(s), ${likely} likely printer(s). Pick one below.`, "ok");
-    }
   } catch (error) {
-    setMessage(`Scan failed: ${error.message}`, "err");
+    showAlert("Couldn’t Search", error.message);
+  } finally {
+    $("scanBtn").disabled = false;
+    $("scanBtn").textContent = "Search Again";
   }
 }
 
-async function connectDevice(device) {
-  setMessage(`Connecting to ${device.name || device.address}…`);
-  try {
-    await api("/api/connect", {
-      method: "POST",
-      body: JSON.stringify({
-        transport: "ble",
-        address: device.address,
-        name: device.name && device.name !== "(unnamed)" ? device.name : null,
-        persist: true,
-      }),
-    });
-    $("deviceList").replaceChildren();
-    await refreshStatus();
-    setMessage("Connected.", "ok");
-  } catch (error) {
-    setMessage(`Connection failed: ${error.message}`, "err");
-  }
+function openPrinter() {
+  $("printerSheet").showModal();
+  if (!state.status?.connected && !savedPrinter() && !state.status?.unreachable) scan();
 }
 
-async function connectMock() {
-  setMessage("Starting mock printer…");
-  try {
-    await api("/api/connect", {
-      method: "POST",
-      body: JSON.stringify({ transport: "mock", persist: false }),
-    });
-    await refreshStatus();
-    setMessage("Mock printer connected. Prints are saved to the history as PNGs.", "ok");
-  } catch (error) {
-    setMessage(`Could not start mock: ${error.message}`, "err");
-  }
-}
+// ---------------------------------------------------------------------------
+// History
 
-async function disconnect() {
+async function openHistory() {
+  showHistoryDetail(null);
+  $("historySheet").showModal();
+  const list = $("historyList");
+  const note = (text) => {
+    const empty = document.createElement("p");
+    empty.className = "none";
+    empty.textContent = text;
+    list.replaceChildren(empty);
+  };
   try {
-    await api("/api/disconnect", { method: "POST", body: "{}" });
-    await refreshStatus();
-    setMessage("Disconnected.", "ok");
-  } catch (error) {
-    setMessage(`Disconnect failed: ${error.message}`, "err");
-  }
-}
-
-async function loadHistory() {
-  try {
-    const result = await api("/api/history?limit=24");
-    const jobs = result.jobs || [];
-    const list = $("historyList");
-    list.replaceChildren();
-    $("historyCount").textContent = jobs.length ? `${jobs.length} shown` : "";
+    const { jobs } = await api("/api/history?limit=40");
     if (!jobs.length) {
-      const empty = document.createElement("div");
-      empty.className = "history-empty";
-      empty.textContent = "Nothing printed yet.";
-      list.appendChild(empty);
+      note("Your prints will appear here.");
       return;
     }
-    for (const job of jobs) {
-      const link = document.createElement("a");
-      link.className = "history-item";
-      link.href = job.preview_url;
-      link.target = "_blank";
-      link.rel = "noopener";
-      const img = document.createElement("img");
-      img.src = job.preview_url;
-      img.alt = "";
-      img.loading = "lazy";
-      const meta = document.createElement("div");
-      meta.className = "meta";
-      const title = document.createElement("span");
-      title.className = "title";
-      title.textContent = job.title || `(${job.style})`;
-      const sub = document.createElement("span");
-      sub.className = "sub";
-      const when = new Date(job.created_at);
-      const time = Number.isNaN(when.getTime()) ? job.created_at : when.toLocaleString();
-      sub.textContent = `${job.style} · ${job.width}×${job.height} · ${job.dry_run ? "preview" : "printed"}${job.source ? ` · ${job.source}` : ""}`;
-      const sub2 = document.createElement("span");
-      sub2.className = "sub";
-      sub2.textContent = time;
-      meta.append(title, sub, sub2);
-      link.append(img, meta);
-      list.appendChild(link);
-    }
+    list.replaceChildren(...jobs.map(historyItem));
   } catch (error) {
-    $("historyList").textContent = `Could not load history: ${error.message}`;
+    note(error.message);
   }
 }
 
-function renderSamples() {
-  const wrap = $("inspiration");
-  wrap.replaceChildren();
-  const label = document.createElement("span");
-  label.textContent = "Try:";
-  wrap.appendChild(label);
-  state.samples.forEach((sample) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = sample.label;
-    button.addEventListener("click", () => {
-      $("title").value = sample.title || "";
-      $("message").value = sample.message || "";
-      $("style").value = sample.style || "note";
-      $("footer").value = sample.footer ?? "";
-      $("qr").value = "";
-      setImageBase64(null);
-      $("image").value = "";
-      state.drawings = [];
-      state.redo = [];
-      updateDrawUi();
-      redrawOverlay();
-      schedulePreview();
-    });
-    wrap.appendChild(button);
+function historyItem(job) {
+  const button = document.createElement("button");
+  button.type = "button";
+  const image = document.createElement("img");
+  image.src = job.preview_url;
+  image.alt = "";
+  image.loading = "lazy";
+  const paper = document.createElement("span");
+  paper.className = "paper-thumb";
+  paper.append(image);
+  const name = document.createElement("span");
+  name.className = "name";
+  name.textContent = job.title || "Untitled";
+  const when = document.createElement("span");
+  when.className = "sub";
+  const date = new Date(job.created_at).toLocaleString([], {
+    month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
   });
+  when.textContent = job.printed ? date : `${date} · Not printed`;
+  button.append(paper, name, when);
+  button.addEventListener("click", () => showHistoryDetail(job));
+  return button;
 }
 
-function checkRendererFeatures(config) {
-  const warning = $("rendererWarning");
-  const features = Array.isArray(config?.features) ? config.features : [];
-  const required = ["typography", "orientation", "drawings", "auto_footer", "photo_mode"];
-  const missing = required.filter((feature) => !features.includes(feature));
-  if (!features.length) {
-    warning.hidden = false;
-    warning.textContent =
-      "This page is newer than the running server, so typography and drawing changes are being ignored. Stop the server and run `uv run thermal serve --open` again.";
-    return;
-  }
-  if (missing.length) {
-    warning.hidden = false;
-    warning.textContent = `The running server is missing ${missing.join(", ")}. Restart it to enable those features.`;
-    return;
-  }
-  warning.hidden = true;
-  warning.textContent = "";
-}
-
-async function loadConfig() {
-  try {
-    const [result, templates] = await Promise.all([
-      api("/api/config"),
-      api("/api/templates"),
-    ]);
-    state.config = result;
-    checkRendererFeatures(result);
-    const config = result.config || {};
-    if (config.density !== undefined) {
-      $("density").value = config.density;
-      $("densityVal").textContent = config.density;
-    }
-    if (config.feed_dots !== undefined) {
-      const feed = Math.min(200, config.feed_dots);
-      $("feed").value = feed;
-      $("feedVal").textContent = feed;
-      updateFeedStrip(!$("preview").hidden);
-    }
-    $("labelMode").checked = Boolean(config.label_mode);
-    state.samples = templates.samples || [];
-    renderSamples();
-    renderStatus();
-  } catch (error) {
-    setMessage(`Could not load config: ${error.message}`, "err");
+function showHistoryDetail(job) {
+  $("historyList").hidden = Boolean(job);
+  $("historyDetail").hidden = !job;
+  $("historyBack").hidden = !job;
+  $("historyTitle").textContent = job ? job.title || "Untitled" : "Recent Prints";
+  if (job) {
+    $("historyImage").src = job.preview_url;
+    $("historyImage").alt = `Print: ${job.title || "Untitled"}`;
   }
 }
 
 // ---------------------------------------------------------------------------
-// Typography
+// Phone access
 
-function updateTypeLabels() {
-  $("fontSizeVal").textContent = `${$("fontSize").value} px`;
-  $("letterSpacingVal").textContent = `${$("letterSpacing").value} px`;
-  $("lineSpacingVal").textContent = `${Number($("lineSpacing").value).toFixed(2)}×`;
-  $("strokeVal").textContent = `${$("strokeWidth").value} px`;
-  $("drawTextSizeVal").textContent = `${$("drawTextSize").value} px`;
-  $("drawRoomVal").textContent = `${$("drawRoom").value} px`;
+function renderPhone(phone) {
+  $("phoneToggle").checked = phone.enabled;
+  $("phonePairing").hidden = !phone.enabled || !phone.qr;
+  if (phone.qr) {
+    $("phoneQr").src = `data:image/svg+xml,${encodeURIComponent(phone.qr)}`;
+    $("phoneLink").value = phone.urls[0];
+  } else if (phone.enabled) {
+    showAlert("No Network", "Connect this computer to Wi-Fi, then open this window again.");
+  }
 }
 
-function updateFontPreview() {
-  const family = $("fontFamily").value;
-  const preview = $("fontPreview");
-  preview.style.fontFamily = family ? `"${family}", sans-serif` : "";
-  preview.style.fontWeight = $("fontWeight").value;
-  preview.style.fontSize = `${Math.max(12, Number($("fontSize").value) || 16)}px`;
-  preview.style.lineHeight = String(Number($("lineSpacing").value) || 1);
-  preview.style.letterSpacing = `${Number($("letterSpacing").value)}px`;
+async function openPhone() {
+  $("phoneSheet").showModal();
+  try {
+    renderPhone(await api("/api/phone"));
+  } catch (error) {
+    showAlert("Phone Access", error.message);
+  }
+}
+
+async function setPhone(body) {
+  try {
+    renderPhone(await api("/api/phone", body));
+  } catch (error) {
+    $("phoneToggle").checked = !$("phoneToggle").checked;
+    showAlert("Phone Access", error.message);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Settings saved on the computer, shared by every device
+
+function saveConfig(values) {
+  Object.assign(state.pendingConfig, values);
+  clearTimeout(state.configTimer);
+  state.configTimer = setTimeout(async () => {
+    const pending = state.pendingConfig;
+    state.pendingConfig = {};
+    try {
+      await api("/api/config", pending, "PATCH");
+    } catch (error) {
+      showAlert("Couldn’t Save Setting", error.message);
+    }
+  }, 400);
+}
+
+async function loadConfig() {
+  try {
+    const [result, templates] = await Promise.all([api("/api/config"), api("/api/templates")]);
+    state.config = result;
+    const outdated = !(result.features || []).includes("darkness");
+    $("rendererWarning").hidden = !outdated;
+    $("rendererWarning").textContent = outdated
+      ? "Thermal was updated. Quit it and start it again to finish."
+      : "";
+    const config = result.config || {};
+    if (config.darkness !== undefined) $("darkness").value = config.darkness;
+    if (config.feed_dots !== undefined) $("feed").value = config.feed_dots;
+    $("labelMode").checked = Boolean(config.label_mode);
+    $("phoneBtn").hidden = !result.local;
+    renderSamples(templates.samples || []);
+  } catch (error) {
+    $("rendererWarning").hidden = false;
+    $("rendererWarning").textContent = error.message;
+  }
+  updateLabels();
+}
+
+function renderSamples(samples) {
+  $("samples").replaceChildren(
+    ...samples.map((sample) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = sample.label;
+      button.addEventListener("click", () => {
+        $("title").value = sample.title || "";
+        $("message").value = sample.message || "";
+        $("footer").value = sample.footer || "";
+        setChoice("style", sample.style || "note");
+        onContentChange();
+      });
+      return button;
+    })
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Content
+
+function onContentChange() {
+  $("message").placeholder = PLACEHOLDERS[choice("style")];
+  const draft = {
+    title: $("title").value,
+    message: $("message").value,
+    footer: $("footer").value,
+    qr: $("qr").value,
+    style: choice("style"),
+  };
+  try {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+  } catch {
+    // localStorage can be unavailable in private browsing.
+  }
+  updatePrintButton();
+  schedulePreview();
+}
+
+function restoreDraft() {
+  let draft = {};
+  try {
+    draft = JSON.parse(localStorage.getItem(DRAFT_KEY) || "{}");
+  } catch {
+    // Start with an empty note.
+  }
+  for (const id of ["title", "message", "footer", "qr"]) $(id).value = draft[id] || "";
+  setChoice("style", draft.style || "note");
+  onContentChange();
+}
+
+async function newNote() {
+  if (hasContent()) {
+    const pressed = await showAlert("Start a New Note?", "This clears what’s on the page.", [
+      { id: "cancel", label: "Cancel" },
+      { id: "clear", label: "Clear", destructive: true },
+    ]);
+    if (pressed !== "clear") return;
+  }
+  for (const id of ["title", "message", "footer", "qr"]) $(id).value = "";
+  setImage(null);
+  state.drawings = [];
+  state.redo = [];
+  setDrawMode(false);
+  updateDrawUi();
+  onContentChange();
+  $("title").focus();
+}
+
+function replaceSelection(start, end, text) {
+  const box = $("message");
+  box.focus();
+  box.setSelectionRange(start, end);
+  // execCommand keeps the browser's undo history; setRangeText does not.
+  if (!document.execCommand("insertText", false, text)) box.setRangeText(text, start, end, "end");
+  onContentChange();
+}
+
+function format(button) {
+  const box = $("message");
+  const { selectionStart: start, selectionEnd: end, value } = box;
+  const { wrap, prefix } = button.dataset;
+  if (wrap) {
+    replaceSelection(start, end, wrap + value.slice(start, end) + wrap);
+    box.setSelectionRange(start + wrap.length, end + wrap.length);
+    return;
+  }
+  const lineStart = value.lastIndexOf("\n", start - 1) + 1;
+  const lines = value.slice(lineStart, end).split("\n");
+  const remove = lines.every((line) => line.startsWith(prefix));
+  replaceSelection(
+    lineStart,
+    end,
+    lines.map((line) => (remove ? line.slice(prefix.length) : prefix + line)).join("\n")
+  );
+}
+
+function setImage(value) {
+  state.imageBase64 = value;
+  $("imageThumb").hidden = !value;
+  if (value) $("imageThumb").src = value;
+  else $("imageThumb").removeAttribute("src");
+  $("clearImage").hidden = !value;
+  $("photoModeRow").hidden = !value;
+  $("chooseImage").textContent = value ? "Replace…" : "Choose…";
+  $("image").value = "";
+}
+
+function readAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error("That file couldn’t be read."));
+    reader.readAsDataURL(file);
+  });
+}
+
+/** Shrink phone-sized photos to what the printer can show, which also converts HEIC. */
+async function loadImage(file) {
+  try {
+    const source = await readAsDataUrl(file);
+    const image = new Image();
+    image.src = source;
+    try {
+      await image.decode();
+    } catch {
+      setImage(source); // The server may understand formats the browser does not.
+      schedulePreview();
+      return;
+    }
+    const scale = Math.min(1, 1200 / image.naturalWidth);
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round((image.naturalWidth || 384) * scale));
+    canvas.height = Math.max(1, Math.round((image.naturalHeight || 384) * scale));
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#fff";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    setImage(canvas.toDataURL("image/jpeg", 0.92));
+    schedulePreview();
+  } catch (error) {
+    showAlert("Couldn’t Add Photo", error.message);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Text settings and preferences
+
+function updateLabels() {
+  const levels = state.config?.darkness_levels || {};
+  const darkness = $("darkness").value;
+  $("darknessVal").textContent = levels[darkness] || "";
+  $("darkness").setAttribute("aria-valuetext", levels[darkness] || darkness);
+  $("darknessHint").textContent =
+    darkness === "5"
+      ? "Maximum heat can smudge fine print and uses more battery. Saved for every print."
+      : "Darker uses more heat and thicker lines. Saved for every print.";
+  const feed = Math.round(Number($("feed").value) / DOTS_PER_MM);
+  $("feedVal").textContent = `${feed} mm`;
+  $("fontSizeVal").textContent = $("fontSize").value;
+  $("letterSpacingVal").textContent = $("letterSpacing").value;
+  $("lineSpacingVal").textContent = `${Number($("lineSpacing").value).toFixed(2)}×`;
+  for (const input of document.querySelectorAll('input[type="range"]')) {
+    const position = (input.value - input.min) / (input.max - input.min);
+    input.style.setProperty("--pos", `${position * 100}%`);
+  }
 }
 
 function onTypeChange() {
   state.savedFontFamily = $("fontFamily").value;
-  updateTypeLabels();
-  updateFontPreview();
+  updateLabels();
   savePrefs();
   schedulePreview();
-  redrawOverlay();
 }
 
 function renderFontOptions() {
@@ -569,7 +766,7 @@ function renderFontOptions() {
 
   const defaultOption = document.createElement("option");
   defaultOption.value = "";
-  defaultOption.textContent = "Default for style";
+  defaultOption.textContent = "Automatic";
   select.appendChild(defaultOption);
 
   const groups = {
@@ -581,7 +778,7 @@ function renderFontOptions() {
   groups.sans.label = "Sans";
   groups.serif.label = "Serif";
   groups.mono.label = "Monospace";
-  groups.symbol.label = "Symbol / icon";
+  groups.symbol.label = "Symbols";
 
   const lookup = { sans: [], serif: [], mono: [], symbol: [] };
   for (const family of state.fonts) {
@@ -613,55 +810,27 @@ function renderFontOptions() {
 
 async function loadFonts() {
   try {
-    const result = await api("/api/fonts");
-    state.fonts = result.families || [];
+    state.fonts = (await api("/api/fonts")).families || [];
     renderFontOptions();
-    updateFontPreview();
     schedulePreview();
-  } catch (error) {
-    setMessage(`Could not load fonts: ${error.message}`, "err");
+  } catch {
+    // The banner already says the service is unreachable; "Automatic" still works.
   }
 }
 
 async function uploadFontFile(file) {
   const form = new FormData();
   form.append("file", file);
-  setMessage(`Adding ${file.name}…`);
   try {
-    const response = await fetch("/api/fonts/upload", { method: "POST", body: form });
-    if (!response.ok) throw new Error(await readError(response));
-    const result = await response.json();
+    const result = await (await request("/api/fonts/upload", { method: "POST", body: form })).json();
     await loadFonts();
     $("fontFamily").value = result.family;
-    state.savedFontFamily = result.family;
-    updateFontPreview();
-    savePrefs();
-    schedulePreview();
-    setMessage(`Added ${result.family}.`, "ok");
+    onTypeChange();
+    toast(`Added ${result.family}`);
   } catch (error) {
-    setMessage(`Font upload failed: ${error.message}`, "err");
+    showAlert("Couldn’t Add Font", error.message);
   } finally {
     $("fontUpload").value = "";
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Orientation, tabs, and preferences
-
-function setOrientation(value, { save = true, preview = true } = {}) {
-  state.orientation = value === "vertical" ? "vertical" : "horizontal";
-  for (const button of $("orientationControl").querySelectorAll("button[data-value]")) {
-    button.classList.toggle("active", button.dataset.value === state.orientation);
-  }
-  if (save) savePrefs();
-  if (preview) schedulePreview();
-}
-
-function readPrefs() {
-  try {
-    return JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
-  } catch {
-    return {};
   }
 }
 
@@ -670,13 +839,12 @@ function savePrefs() {
     fontFamily: $("fontFamily").value || "",
     fontSize: $("fontSize").value,
     fontWeight: $("fontWeight").value,
-    textAlign: $("textAlign").value,
+    textAlign: choice("textAlign"),
     letterSpacing: $("letterSpacing").value,
     lineSpacing: $("lineSpacing").value,
-    orientation: state.orientation,
+    orientation: choice("orientation"),
     drawStroke: $("strokeWidth").value,
     drawTextSize: $("drawTextSize").value,
-    drawRoom: $("drawRoom").value,
     drawFill: $("fillShape").checked,
     autoFooter: $("autoFooter").checked,
     photoMode: $("photoMode").checked,
@@ -689,55 +857,59 @@ function savePrefs() {
 }
 
 function applyPrefs() {
-  const prefs = readPrefs();
+  let prefs = {};
+  try {
+    prefs = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
+  } catch {
+    // Use the defaults.
+  }
   state.hasSavedPrefs = Object.keys(prefs).length > 0;
   state.savedFontFamily = typeof prefs.fontFamily === "string" ? prefs.fontFamily : "";
-  if (prefs.fontSize) $("fontSize").value = prefs.fontSize;
-  if (prefs.fontWeight) $("fontWeight").value = prefs.fontWeight;
-  if (prefs.textAlign) $("textAlign").value = prefs.textAlign;
-  if (prefs.letterSpacing !== undefined) $("letterSpacing").value = prefs.letterSpacing;
-  if (prefs.lineSpacing !== undefined) $("lineSpacing").value = prefs.lineSpacing;
-  if (prefs.orientation) setOrientation(prefs.orientation, { save: false, preview: false });
-  if (prefs.drawStroke) $("strokeWidth").value = prefs.drawStroke;
-  if (prefs.drawTextSize) $("drawTextSize").value = prefs.drawTextSize;
-  if (prefs.drawRoom) $("drawRoom").value = prefs.drawRoom;
-  if (typeof prefs.drawFill === "boolean") $("fillShape").checked = prefs.drawFill;
-  if (typeof prefs.autoFooter === "boolean") $("autoFooter").checked = prefs.autoFooter;
-  if (typeof prefs.photoMode === "boolean") $("photoMode").checked = prefs.photoMode;
-  state.drawRoom = Number($("drawRoom").value) || 640;
-  updateTypeLabels();
-  updateFontPreview();
+  const values = {
+    fontSize: prefs.fontSize,
+    fontWeight: prefs.fontWeight,
+    letterSpacing: prefs.letterSpacing,
+    lineSpacing: prefs.lineSpacing,
+    strokeWidth: prefs.drawStroke,
+    drawTextSize: prefs.drawTextSize,
+  };
+  for (const [id, value] of Object.entries(values)) if (value !== undefined) $(id).value = value;
+  const switches = { fillShape: prefs.drawFill, autoFooter: prefs.autoFooter, photoMode: prefs.photoMode };
+  for (const [id, value] of Object.entries(switches)) if (typeof value === "boolean") $(id).checked = value;
+  if (prefs.textAlign) setChoice("textAlign", prefs.textAlign);
+  if (prefs.orientation) setChoice("orientation", prefs.orientation);
 }
 
-function setTab(name) {
-  for (const button of document.querySelectorAll(".tab")) {
-    const active = button.dataset.tab === name;
-    button.classList.toggle("active", active);
-    button.setAttribute("aria-selected", active ? "true" : "false");
+// ---------------------------------------------------------------------------
+// Drawing mode
+
+function updateDrawUi() {
+  const count = state.drawings.length;
+  $("drawCount").textContent = count ? plural(count, "shape") : "";
+  $("drawModeBtn").textContent = count ? "Edit…" : "Draw…";
+  $("undoDraw").disabled = !count;
+  $("clearDraw").disabled = !count;
+  $("redoDraw").disabled = !state.redo.length;
+  for (const button of $("drawTools").querySelectorAll("button")) {
+    button.setAttribute("aria-pressed", String(button.dataset.tool === state.drawTool));
   }
-  for (const panel of ["content", "type", "draw"]) {
-    $(`panel-${panel}`).classList.toggle("active", panel === name);
-  }
-  setDrawMode(name === "draw");
+  $("strokeField").hidden = state.drawTool === "text";
+  $("drawTextField").hidden = state.drawTool !== "text";
+  $("fillField").hidden = !CLOSED_TOOLS.has(state.drawTool);
 }
 
 function setDrawMode(on) {
-  const next = Boolean(on);
-  if (state.drawMode === next) {
-    updateDrawUi();
-    return;
-  }
-  state.drawMode = next;
+  if (state.drawMode === on) return;
+  state.drawMode = on;
   state.activeShape = null;
-  if (!next) hideDrawTextInput({ cancel: true });
+  hideDrawTextInput({ cancel: true });
+  $("drawBar").hidden = !on;
+  document.body.classList.toggle("drawing", on);
+  if (on) window.scrollTo(0, 0);
   updateDrawUi();
-  if (next) {
-    if (state.previewDims.w) $("drawCanvas").hidden = false;
-    redrawOverlay();
-    refreshPreview(true);
-  } else {
-    refreshPreview(true);
-  }
+  updateLabels();
+  redrawOverlay();
+  refreshPreview(true);
 }
 
 // ---------------------------------------------------------------------------
@@ -773,7 +945,7 @@ function arrowHead(start, end, size) {
   return [end, [bx + px, by + py], [bx - px, by - py]];
 }
 
-function drawShapeOnCanvas(ctx, shape, width, active) {
+function drawShapeOnCanvas(ctx, shape, width) {
   const scale = width / 384;
   const stroke = Math.max(1, (Number(shape.stroke_width) || 2) * scale);
   const points = (shape.points || []).map(([x, y]) => [x * width, y * width]);
@@ -872,10 +1044,10 @@ function redrawOverlay() {
   const ctx = canvas.getContext("2d");
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   for (const shape of state.drawings) {
-    drawShapeOnCanvas(ctx, shape, canvas.width, false);
+    drawShapeOnCanvas(ctx, shape, canvas.width);
   }
   if (state.activeShape) {
-    drawShapeOnCanvas(ctx, state.activeShape, canvas.width, true);
+    drawShapeOnCanvas(ctx, state.activeShape, canvas.width);
   }
 }
 
@@ -1021,9 +1193,12 @@ function redoDrawing() {
   schedulePreview();
 }
 
-function clearDrawings() {
-  if (!state.drawings.length) return;
-  if (!window.confirm("Clear all drawings?")) return;
+async function clearDrawings() {
+  const pressed = await showAlert("Delete Drawing?", "This removes everything you’ve drawn.", [
+    { id: "cancel", label: "Cancel" },
+    { id: "delete", label: "Delete", destructive: true },
+  ]);
+  if (pressed !== "delete") return;
   state.drawings = [];
   state.redo = [];
   updateDrawUi();
@@ -1034,125 +1209,28 @@ function clearDrawings() {
 // ---------------------------------------------------------------------------
 // Events
 
-function wireEvents() {
-  for (const id of ["title", "message", "qr"]) {
-    $(id).addEventListener("input", schedulePreview);
-  }
-  $("footer").addEventListener("input", schedulePreview);
-  $("style").addEventListener("change", schedulePreview);
-  $("density").addEventListener("input", () => {
-    $("densityVal").textContent = $("density").value;
-    schedulePreview();
-  });
-  $("feed").addEventListener("input", () => {
-    $("feedVal").textContent = $("feed").value;
-    updateFeedStrip(!$("preview").hidden);
-    schedulePreview();
-  });
-  $("labelMode").addEventListener("change", schedulePreview);
-  $("image").addEventListener("change", (event) => {
-    const file = event.target.files?.[0];
-    if (!file) {
-      setImageBase64(null);
-      schedulePreview();
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      setImageBase64(reader.result);
-      schedulePreview();
-    };
-    reader.readAsDataURL(file);
-  });
-  $("clearImage").addEventListener("click", () => {
-    $("image").value = "";
-    setImageBase64(null);
-    schedulePreview();
-  });
-  $("previewBtn").addEventListener("click", () => refreshPreview(true));
-  $("printBtn").addEventListener("click", () => printNow(false));
-  $("dryRunBtn").addEventListener("click", () => printNow(true));
-  $("connectBtn").addEventListener("click", () => {
-    if (state.status?.connected) disconnect();
-    else scan();
-  });
-  $("scanBtn").addEventListener("click", scan);
-  $("mockBtn").addEventListener("click", connectMock);
-  $("disconnectBtn").addEventListener("click", disconnect);
-
-  // Tabs
-  for (const button of document.querySelectorAll(".tab")) {
-    button.addEventListener("click", () => setTab(button.dataset.tab));
-  }
-  $("drawModeBtn").addEventListener("click", () => {
-    if (state.drawMode) setTab("content");
-    else setTab("draw");
-  });
-
-  // Typography controls
-  for (const id of [
-    "fontFamily",
-    "fontSize",
-    "fontWeight",
-    "textAlign",
-    "letterSpacing",
-    "lineSpacing",
-  ]) {
-    $(id).addEventListener("input", onTypeChange);
-    $(id).addEventListener("change", onTypeChange);
-  }
-  $("refreshFonts").addEventListener("click", () => loadFonts());
-  $("uploadFontBtn").addEventListener("click", () => $("fontUpload").click());
-  $("fontUpload").addEventListener("change", (event) => {
-    const file = event.target.files?.[0];
-    if (file) uploadFontFile(file);
-  });
-
-  // Orientation
-  $("orientationControl").addEventListener("click", (event) => {
-    const button = event.target.closest("button[data-value]");
-    if (button) setOrientation(button.dataset.value);
-  });
-
-  // Drawing tools
+function wireDrawingEvents() {
+  $("drawModeBtn").addEventListener("click", () => setDrawMode(true));
+  $("doneDraw").addEventListener("click", () => setDrawMode(false));
   $("drawTools").addEventListener("click", (event) => {
     const button = event.target.closest("button[data-tool]");
     if (!button) return;
     state.drawTool = button.dataset.tool;
     updateDrawUi();
   });
-  $("strokeWidth").addEventListener("input", () => {
-    updateTypeLabels();
-    savePrefs();
-  });
-  $("drawTextSize").addEventListener("input", () => {
-    updateTypeLabels();
-    savePrefs();
-    redrawOverlay();
-  });
-  $("drawRoom").addEventListener("input", () => {
-    state.drawRoom = Number($("drawRoom").value) || 640;
-    updateTypeLabels();
-    savePrefs();
-    schedulePreview();
-  });
-  $("fillShape").addEventListener("change", savePrefs);
-  $("autoFooter").addEventListener("change", () => {
-    savePrefs();
-    schedulePreview();
-  });
-  $("photoMode").addEventListener("change", () => {
-    savePrefs();
-    schedulePreview();
-  });
+  for (const id of ["strokeWidth", "drawTextSize", "fillShape"]) {
+    $(id).addEventListener("input", () => {
+      updateLabels();
+      savePrefs();
+    });
+  }
   $("undoDraw").addEventListener("click", undoDrawing);
   $("redoDraw").addEventListener("click", redoDrawing);
   $("clearDraw").addEventListener("click", clearDrawings);
 
   const canvas = $("drawCanvas");
   canvas.addEventListener("pointerdown", (event) => {
-    if (!state.drawMode || !state.previewDims.w) return;
-    if (event.button !== undefined && event.button !== 0) return;
+    if (!state.drawMode || !state.previewDims.w || event.button !== 0 || !event.isPrimary) return;
     event.preventDefault();
     const point = drawPoint(event);
     if (!point) return;
@@ -1161,71 +1239,146 @@ function wireEvents() {
       return;
     }
     beginShape(point);
-    try {
-      canvas.setPointerCapture(event.pointerId);
-    } catch {
-      // Older browsers may not support pointer capture.
-    }
+    canvas.setPointerCapture(event.pointerId);
   });
   canvas.addEventListener("pointermove", (event) => {
-    if (!state.activeShape) return;
+    if (!state.activeShape || !event.isPrimary) return;
     const point = drawPoint(event);
-    if (!point) return;
-    event.preventDefault();
-    updateActiveShape(point);
+    if (point) updateActiveShape(point);
   });
-  const finishPointer = (event) => {
-    if (!state.activeShape) return;
-    try {
-      canvas.releasePointerCapture(event.pointerId);
-    } catch {
-      // ignore
-    }
-    finishShape();
-  };
-  canvas.addEventListener("pointerup", finishPointer);
-  canvas.addEventListener("pointercancel", (event) => {
-    if (!state.activeShape) return;
+  canvas.addEventListener("pointerup", (event) => {
+    if (event.isPrimary) finishShape();
+  });
+  canvas.addEventListener("pointercancel", () => {
     state.activeShape = null;
-    try {
-      canvas.releasePointerCapture(event.pointerId);
-    } catch {
-      // ignore
-    }
     redrawOverlay();
+  });
+}
+
+function wireEvents() {
+  for (const id of ["title", "message", "qr", "footer"]) {
+    $(id).addEventListener("input", onContentChange);
+  }
+  for (const input of document.querySelectorAll('input[name="style"]')) {
+    input.addEventListener("change", onContentChange);
+  }
+  $("formatBar").addEventListener("pointerdown", (event) => event.preventDefault()); // keep the selection
+  $("formatBar").addEventListener("click", (event) => {
+    const button = event.target.closest("button");
+    if (button) format(button);
+  });
+  for (const id of ["autoFooter", "photoMode"]) {
+    $(id).addEventListener("change", () => {
+      savePrefs();
+      schedulePreview();
+    });
+  }
+
+  $("chooseImage").addEventListener("click", () => $("image").click());
+  $("image").addEventListener("change", () => {
+    const file = $("image").files[0];
+    if (file) loadImage(file);
+  });
+  $("clearImage").addEventListener("click", () => {
+    setImage(null);
+    schedulePreview();
+  });
+  const imageFrom = (transfer) =>
+    [...(transfer?.files || [])].find((file) => file.type.startsWith("image/"));
+  document.addEventListener("paste", (event) => {
+    const file = imageFrom(event.clipboardData);
+    if (!file) return;
+    event.preventDefault();
+    loadImage(file);
+  });
+  document.addEventListener("dragover", (event) => {
+    if (event.dataTransfer.types.includes("Files")) event.preventDefault();
+  });
+  document.addEventListener("drop", (event) => {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    const file = imageFrom(event.dataTransfer);
+    if (file) loadImage(file);
   });
 
-  $("preview").addEventListener("load", () => {
-    if (state.drawMode) $("drawCanvas").hidden = false;
-    updateFeedStrip(true);
-    redrawOverlay();
+  $("darkness").addEventListener("input", () => {
+    updateLabels();
+    saveConfig({ darkness: Number($("darkness").value) });
+    schedulePreview();
   });
+  $("feed").addEventListener("input", () => {
+    updateLabels();
+    updateFeedStrip();
+    saveConfig({ feed_dots: Number($("feed").value) });
+    schedulePreview();
+  });
+  $("labelMode").addEventListener("change", () => saveConfig({ label_mode: $("labelMode").checked }));
+
+  const typeInputs = document.querySelectorAll(
+    '#fontFamily, #fontWeight, #fontSize, #lineSpacing, #letterSpacing, [name="textAlign"], [name="orientation"]'
+  );
+  for (const input of typeInputs) input.addEventListener("input", onTypeChange);
+  $("uploadFontBtn").addEventListener("click", () => $("fontUpload").click());
+  $("fontUpload").addEventListener("change", () => {
+    const file = $("fontUpload").files[0];
+    if (file) uploadFontFile(file);
+  });
+
+  $("copiesDown").addEventListener("click", () => setCopies(state.copies - 1));
+  $("copiesUp").addEventListener("click", () => setCopies(state.copies + 1));
+  $("printBtn").addEventListener("click", printNow);
+  $("newBtn").addEventListener("click", newNote);
+
+  $("printerBtn").addEventListener("click", openPrinter);
+  $("connectBtn").addEventListener("click", toggleConnection);
+  $("scanBtn").addEventListener("click", scan);
+  $("mockBtn").addEventListener("click", () => connect({ transport: "mock", persist: false }, $("mockBtn")));
+  $("historyBtn").addEventListener("click", openHistory);
+  $("historyBack").addEventListener("click", () => showHistoryDetail(null));
+  $("phoneBtn").addEventListener("click", openPhone);
+  $("phoneToggle").addEventListener("change", () => setPhone({ enabled: $("phoneToggle").checked }));
+  $("phoneLink").addEventListener("focus", () => $("phoneLink").select());
+  $("phoneReset").addEventListener("click", async () => {
+    const pressed = await showAlert("Disconnect All Phones?", "Each phone must scan a new code to print again.", [
+      { id: "cancel", label: "Cancel" },
+      { id: "reset", label: "Disconnect", destructive: true },
+    ]);
+    if (pressed === "reset") setPhone({ enabled: true, reset: true });
+  });
+  for (const sheet of document.querySelectorAll(".sheet")) {
+    sheet.addEventListener("click", (event) => {
+      if (event.target === sheet || event.target.closest("[data-close]")) sheet.close();
+    });
+  }
 
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
-      if (state.textInput) hideDrawTextInput({ cancel: true });
-      if (state.activeShape) {
-        state.activeShape = null;
-        redrawOverlay();
-      }
+    if (event.key === "Escape" && state.activeShape) {
+      state.activeShape = null;
+      redrawOverlay();
     }
-    if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !document.querySelector("dialog[open]")) {
       event.preventDefault();
-      printNow(false);
+      printNow();
     }
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refreshStatus();
   });
 }
 
 async function boot() {
   applyPrefs();
   wireEvents();
+  wireDrawingEvents();
+  setCopies(1);
+  updateDrawUi();
+  updateLabels();
+  restoreDraft();
   await Promise.all([loadConfig(), loadFonts()]);
   await refreshStatus();
-  await loadHistory();
-  updateDrawUi();
-  // Refresh hardware status after the first paint.
-  setTimeout(refreshStatus, 500);
-  setInterval(refreshStatus, 15000);
+  setInterval(() => {
+    if (!document.hidden) refreshStatus();
+  }, 15000);
 }
 
 boot();

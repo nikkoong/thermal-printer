@@ -55,7 +55,7 @@ advertised service is the command service.
 | Command | Data | Meaning |
 | --- | --- | --- |
 | `A1` | `00` | Get status; responds with an `A1` notification |
-| `A2` | intensity `00`–`64` | Set print intensity (93 = `0x5D` is the common default) |
+| `A2` | intensity `00`–`FF` | Set print intensity (93 = `0x5D` is the common default; 100–150 is dark, above 150 can damage paper) |
 | `A3` | lines LE16 | Eject/feed paper |
 | `A4` | lines LE16 | Retract paper |
 | `A7` | `00` | Query print count |

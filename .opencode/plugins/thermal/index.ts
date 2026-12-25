@@ -14,7 +14,7 @@ type PrintInput = {
   dry_run?: boolean
   invert_image?: boolean
   feed_dots?: number
-  density?: number
+  darkness?: number
   label_mode?: boolean
 }
 
@@ -193,11 +193,12 @@ export default Plugin.define({
               maximum: 255,
               description: "Extra paper feed after printing, in dots.",
             },
-            density: {
+            darkness: {
               type: "integer",
-              minimum: 0,
-              maximum: 2,
-              description: "Print density (0 light, 1 normal, 2 dark).",
+              minimum: 1,
+              maximum: 5,
+              description:
+                "Print darkness, 1 (light) to 5 (maximum). Leave out to use the user's saved setting.",
             },
             label_mode: {
               type: "boolean",
@@ -246,7 +247,7 @@ export default Plugin.define({
             copies: input.copies ?? 1,
             dry_run: input.dry_run ?? false,
             feed_dots: input.feed_dots ?? null,
-            density: input.density ?? null,
+            darkness: input.darkness ?? null,
             label_mode: input.label_mode ?? null,
             source: `opencode:${basename(projectDir)}`,
           }

@@ -9,12 +9,13 @@ import threading
 import urllib.error
 import urllib.request
 import webbrowser
-from dataclasses import asdict, fields
+from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
 from . import __version__
 from .config import CONFIG_PATH, Config
+from .darkness import MAX_DARKNESS, MIN_DARKNESS
 from .printer import PrinterManager
 from .render import STYLES, PrintRequest, render
 from .transports import TransportError, list_serial_ports
@@ -48,6 +49,8 @@ def _daemon_request(
     url = f"{_daemon_url(config)}{path}"
     data = None
     headers = {"Accept": "application/json"}
+    if config.access_key:
+        headers["X-Thermal-Key"] = config.access_key
     if payload is not None:
         data = json.dumps(payload).encode()
         headers["Content-Type"] = "application/json"
@@ -91,7 +94,7 @@ def _make_request(args: argparse.Namespace, config: Config) -> PrintRequest:
         image=image,
         invert_image=getattr(args, "invert_image", False),
         width_px=config.width_px,
-        density=config.density,
+        darkness=args.darkness or config.darkness,
         feed_dots=config.feed_dots,
         label_mode=config.label_mode,
         source=getattr(args, "source", "cli"),
@@ -238,6 +241,7 @@ def _cmd_print(args: argparse.Namespace, config: Config) -> int:
         "copies": args.copies,
         "dry_run": args.dry_run,
         "invert_image": args.invert_image,
+        "darkness": args.darkness,
         "source": "cli",
     }
     if not request_payload["message"] and not sys.stdin.isatty() and not args.image:
@@ -362,13 +366,16 @@ def _cmd_config(args: argparse.Namespace, config: Config) -> int:
         print(CONFIG_PATH)
         return 0
     if args.action == "show" or args.action is None:
-        _print_json({"path": str(CONFIG_PATH), "config": asdict(config)})
+        _print_json({"path": str(CONFIG_PATH), "config": config.public()})
         return 0
     if args.action == "set":
         if not args.key:
             print("Usage: thermal config set <key> <value>", file=sys.stderr)
             return 2
         known = {f.name for f in fields(Config)}
+        if args.key == "density":
+            print("density is now `darkness`, from 1 (light) to 5 (maximum).", file=sys.stderr)
+            return 2
         if args.key not in known:
             print(f"Unknown setting {args.key!r}. Known: {', '.join(sorted(known))}", file=sys.stderr)
             return 2
@@ -377,13 +384,19 @@ def _cmd_config(args: argparse.Namespace, config: Config) -> int:
             value = json.loads(raw)
         except json.JSONDecodeError:
             value = raw
-        if args.key in {"width_px", "density", "feed_dots", "chunk_size", "chunk_delay_ms", "baudrate", "api_port"}:
+        if args.key in {"width_px", "darkness", "feed_dots", "chunk_size", "chunk_delay_ms", "baudrate", "api_port"}:
             try:
                 value = int(value)
             except (TypeError, ValueError):
                 print(f"{args.key} must be an integer", file=sys.stderr)
                 return 2
-        if args.key in {"label_mode", "auto_connect"}:
+        if args.key == "darkness" and not MIN_DARKNESS <= value <= MAX_DARKNESS:
+            print(
+                f"darkness must be from {MIN_DARKNESS} (light) to {MAX_DARKNESS} (maximum)",
+                file=sys.stderr,
+            )
+            return 2
+        if args.key in {"label_mode", "auto_connect", "phone_access"}:
             value = str(value).lower() in {"1", "true", "yes", "on"}
         setattr(config, args.key, value)
         path = config.save()
@@ -397,6 +410,7 @@ def _cmd_config(args: argparse.Namespace, config: Config) -> int:
 def _cmd_serve(args: argparse.Namespace, config: Config) -> int:
     import uvicorn
 
+    from .phone import is_exposed, phone_urls
     from .service import create_app
 
     if args.mock:
@@ -405,9 +419,15 @@ def _cmd_serve(args: argparse.Namespace, config: Config) -> int:
         config.api_host = args.host
     if args.port:
         config.api_port = args.port
+    if args.phone:
+        config.phone_access = True
+        config.save_values({"phone_access": True})
     app = create_app(config=config, mock=args.mock)
     url = config.api_url
     print(f"Thermal printer service: {url}")
+    if config.phone_access or is_exposed(config):
+        for link in phone_urls(config)[:1]:
+            print(f"Phone: open {url} and click the phone icon for a code to scan, or use {link}")
     if args.open:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     uvicorn.run(app, host=config.api_host, port=config.api_port, log_level="info")
@@ -448,6 +468,12 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--qr", help="Encode a URL/text as a QR code")
         p.add_argument("--image", help="Image file to print")
         p.add_argument("--invert-image", action="store_true")
+        p.add_argument(
+            "--darkness",
+            type=int,
+            choices=range(MIN_DARKNESS, MAX_DARKNESS + 1),
+            help="1 light, 2 normal, 3 dark, 4 extra dark, 5 maximum (default: your saved setting)",
+        )
         p.add_argument("--copies", type=int, default=1, choices=range(1, 6))
         p.add_argument("--dry-run", action="store_true", help="Render and save a preview without printing")
         p.add_argument("--json", action="store_true")
@@ -489,6 +515,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--port", type=int, default=None)
     p_serve.add_argument("--mock", action="store_true", help="Serve with a fake printer that writes PNGs")
     p_serve.add_argument("--open", action="store_true", help="Open the web UI in a browser")
+    p_serve.add_argument("--phone", action="store_true", help="Also let paired phones on your network print")
     p_serve.set_defaults(func=_cmd_serve)
 
     return parser

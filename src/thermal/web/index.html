@@ -2,278 +2,298 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Thermal / Agent Printer</title>
-    <link rel="stylesheet" href="/style.css?v=7" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Thermal</title>
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Thermal" />
+    <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials" />
+    <link rel="icon" href="/icon.png" />
+    <link rel="apple-touch-icon" href="/icon.png" />
+    <link rel="stylesheet" href="/style.css?v=8" />
   </head>
   <body>
-    <div class="app">
-      <header class="topbar">
-        <div class="brand">
-          <span class="dot"></span>
-          <strong>Thermal</strong>
-          <span class="slash">/</span>
-          <span>Agent Printer</span>
-        </div>
-        <div class="status-wrap">
-          <span id="battery" class="battery"></span>
-          <span id="statusPill" class="pill offline">offline</span>
-          <button id="connectBtn" class="ghost">Connect</button>
-        </div>
-      </header>
+    <!-- Icons -->
+    <svg width="0" height="0" style="position: absolute" aria-hidden="true">
+      <symbol id="i-new" viewBox="0 0 24 24"><path d="M19 13v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h5M18.5 3.5a1.8 1.8 0 0 1 2.5 2.5L13 14l-3.5 1 1-3.5z" /></symbol>
+      <symbol id="i-history" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></symbol>
+      <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.5" /><path d="M10.5 5h3" /></symbol>
+      <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 18c3-9 6-13 8-12s-4 9-1 10 4-5 6-4 0 4 3 4" /></symbol>
+      <symbol id="i-line" viewBox="0 0 24 24"><path d="M5 19 19 5" /></symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 19 19 5M10 5h9v9" /></symbol>
+      <symbol id="i-rect" viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1" /></symbol>
+      <symbol id="i-ellipse" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8.5" ry="7" /></symbol>
+      <symbol id="i-triangle" viewBox="0 0 24 24"><path d="M12 5 20 19H4z" /></symbol>
+      <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 7V5h14v2M12 5v14M9.5 19h5" /></symbol>
+      <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8 5 4 9l4 4M4 9h10a5.5 5.5 0 0 1 0 11h-3" /></symbol>
+      <symbol id="i-redo" viewBox="0 0 24 24"><path d="m16 5 4 4-4 4M20 9H10a5.5 5.5 0 0 0 0 11h3" /></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v5M14 11v5" /></symbol>
+      <symbol id="i-left" viewBox="0 0 24 24"><path d="M4 6h16M4 10h10M4 14h16M4 18h10" /></symbol>
+      <symbol id="i-center" viewBox="0 0 24 24"><path d="M4 6h16M7 10h10M4 14h16M7 18h10" /></symbol>
+      <symbol id="i-right" viewBox="0 0 24 24"><path d="M4 6h16M10 10h10M4 14h16M10 18h10" /></symbol>
+      <symbol id="i-bullets" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01" /></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3" /><path d="m8 12 3 3 5-6" /></symbol>
+    </svg>
 
-      <p id="rendererWarning" class="message err global-warning" hidden></p>
+    <header class="toolbar">
+      <h1>Thermal</h1>
+      <button id="printerBtn" type="button" class="status-button" aria-haspopup="dialog">
+        <span id="statusDot" class="dot"></span>
+        <span id="statusText">Checking printer…</span>
+      </button>
+      <div class="toolbar-actions">
+        <button id="newBtn" type="button" class="icon-button" aria-label="New note" title="New note"><svg><use href="#i-new" /></svg></button>
+        <button id="historyBtn" type="button" class="icon-button" aria-label="Recent prints" title="Recent prints"><svg><use href="#i-history" /></svg></button>
+        <button id="phoneBtn" type="button" class="icon-button" aria-label="Print from your phone" title="Print from your phone" hidden><svg><use href="#i-phone" /></svg></button>
+      </div>
+    </header>
 
-      <main class="grid">
-        <section class="composer" aria-label="Compose a print">
-          <div class="section-head">
-            <h1>Compose</h1>
-            <span>48 mm &middot; 203 dpi &middot; 384 px</span>
-          </div>
+    <main>
+      <p id="rendererWarning" class="banner" hidden></p>
 
-          <div class="tabs" role="tablist" aria-label="Composer sections">
-            <button type="button" class="tab active" role="tab" data-tab="content" aria-selected="true">Content</button>
-            <button type="button" class="tab" role="tab" data-tab="type" aria-selected="false">Type</button>
-            <button type="button" class="tab" role="tab" data-tab="draw" aria-selected="false">Draw</button>
-          </div>
+      <section class="compose" aria-label="Your note">
+        <fieldset class="segmented" aria-label="Layout">
+          <label><input type="radio" name="style" value="note" checked /><span>Note</span></label>
+          <label><input type="radio" name="style" value="task" /><span>List</span></label>
+          <label><input type="radio" name="style" value="receipt" /><span>Receipt</span></label>
+          <label><input type="radio" name="style" value="quote" /><span>Quote</span></label>
+          <label><input type="radio" name="style" value="sticker" /><span>Sticker</span></label>
+        </fieldset>
 
-          <div id="panel-content" class="tab-panel active" role="tabpanel" aria-label="Content">
-            <label>
-              Title
-              <input id="title" type="text" placeholder="Build complete" autocomplete="off" />
-            </label>
-
-            <label>
-              Message
-              <textarea id="message" placeholder="**Done.** The thing works.&#10;&#10;- tests pass&#10;- docs updated&#10;- shipped"></textarea>
-            </label>
-
-            <div class="row">
-              <label>
-                Style
-                <select id="style">
-                  <option value="note">Note</option>
-                  <option value="receipt">Receipt</option>
-                  <option value="quote">Quote</option>
-                  <option value="task">Task list</option>
-                  <option value="sticker">Sticker</option>
-                </select>
-              </label>
-              <label>
-                QR / URL
-                <input id="qr" type="text" placeholder="https://..." autocomplete="off" />
-              </label>
-            </div>
-
-            <div class="row">
-              <label>
-                Footer
-                <input id="footer" type="text" placeholder="optional small line" autocomplete="off" />
-              </label>
-              <div class="file-field">
-                <label class="field-label" for="image">Image</label>
-                <div class="file-row">
-                  <input id="image" type="file" accept="image/*" />
-                  <button id="clearImage" type="button" class="mini" hidden>Clear</button>
-                </div>
-                <label class="check compact" style="margin-top: 8px">
-                  <input id="photoMode" type="checkbox" checked />
-                  Photo mode
-                </label>
-              </div>
-            </div>
-
-            <div class="row three">
-              <label>
-                Density <span id="densityVal" class="range-value">1</span>
-                <input id="density" type="range" min="0" max="2" step="1" value="1" />
-              </label>
-              <label>
-                Feed after print <span id="feedVal" class="range-value">80</span>
-                <input id="feed" type="range" min="0" max="200" step="10" value="80" />
-              </label>
-              <div>
-                <span class="field-label">Options</span>
-                <label class="check" style="margin-top: 8px">
-                  <input id="labelMode" type="checkbox" />
-                  Label mode
-                </label>
-                <label class="check" style="margin-top: 8px">
-                  <input id="autoFooter" type="checkbox" checked />
-                  Auto date/source
-                </label>
-              </div>
-            </div>
-            <p class="hint">Auto date/source adds the timestamp and print source. Photo mode uses the printer's 4-bit grayscale for smoother images. Density and feed are printer hardware settings.</p>
-          </div>
-
-          <div id="panel-type" class="tab-panel" role="tabpanel" aria-label="Typography">
-            <label>
-              Font family
-              <select id="fontFamily">
-                <option value="">Default for style</option>
-              </select>
-            </label>
-            <div class="font-tools">
-              <button id="refreshFonts" type="button" class="mini ghost">Reload fonts</button>
-              <button id="uploadFontBtn" type="button" class="mini secondary">Add font file&hellip;</button>
-              <input id="fontUpload" type="file" accept=".ttf,.otf,.ttc,.otc" hidden />
-            </div>
-            <span class="field-label" style="margin-top: 14px">Print font sample</span>
-            <div id="fontPreview" class="font-preview">Aa Bb Cc &middot; 123</div>
-
-            <div class="row">
-              <label>
-                Size <span id="fontSizeVal" class="range-value">24 px</span>
-                <input id="fontSize" type="range" min="8" max="48" step="1" value="24" />
-              </label>
-              <label>
-                Weight
-                <select id="fontWeight">
-                  <option value="300">Light &middot; 300</option>
-                  <option value="400" selected>Regular &middot; 400</option>
-                  <option value="500">Medium &middot; 500</option>
-                  <option value="600">Semibold &middot; 600</option>
-                  <option value="700">Bold &middot; 700</option>
-                  <option value="900">Black &middot; 900</option>
-                </select>
-              </label>
-            </div>
-
-            <div class="row">
-              <label>
-                Letter spacing <span id="letterSpacingVal" class="range-value">0 px</span>
-                <input id="letterSpacing" type="range" min="-2" max="10" step="1" value="0" />
-              </label>
-              <label>
-                Line spacing <span id="lineSpacingVal" class="range-value">1.00&times;</span>
-                <input id="lineSpacing" type="range" min="0.8" max="2" step="0.05" value="1" />
-              </label>
-            </div>
-
-            <label>
-              Alignment
-              <select id="textAlign">
-                <option value="left">Left</option>
-                <option value="center">Center</option>
-                <option value="right">Right</option>
-              </select>
-            </label>
-
-            <div>
-              <span class="field-label">Print orientation</span>
-              <div id="orientationControl" class="segmented" role="group" aria-label="Print orientation">
-                <button type="button" data-value="horizontal" class="active">Horizontal</button>
-                <button type="button" data-value="vertical">Vertical</button>
-              </div>
-              <p class="hint">Vertical rotates the whole print 90&deg; so it runs along the paper feed. Long prints are scaled to fit the 384 px head.</p>
-            </div>
-
-            <p class="hint">Inline markup still works: **bold**, *italic*, ++underline++, ~~strike~~, `code`.</p>
-          </div>
-
-          <div id="panel-draw" class="tab-panel" role="tabpanel" aria-label="Drawing">
-            <div class="tool-grid" id="drawTools">
-              <button type="button" class="tool active" data-tool="pen">Pen</button>
-              <button type="button" class="tool" data-tool="line">Line</button>
-              <button type="button" class="tool" data-tool="arrow">Arrow</button>
-              <button type="button" class="tool" data-tool="rect">Rect</button>
-              <button type="button" class="tool" data-tool="ellipse">Ellipse</button>
-              <button type="button" class="tool" data-tool="triangle">Triangle</button>
-              <button type="button" class="tool" data-tool="text">Text</button>
-            </div>
-
-            <div class="row">
-              <label>
-                Stroke <span id="strokeVal" class="range-value">2 px</span>
-                <input id="strokeWidth" type="range" min="1" max="12" step="1" value="2" />
-              </label>
-              <label>
-                Label size <span id="drawTextSizeVal" class="range-value">16 px</span>
-                <input id="drawTextSize" type="range" min="8" max="48" step="1" value="16" />
-              </label>
-            </div>
-
-            <label class="draw-room">
-              Drawing room <span id="drawRoomVal" class="range-value">640 px</span>
-              <input id="drawRoom" type="range" min="320" max="1600" step="40" value="640" />
-            </label>
-
-            <label class="check compact"><input id="fillShape" type="checkbox" /> Fill closed shapes</label>
-
-            <div class="row draw-actions">
-              <button id="undoDraw" type="button" class="secondary">Undo</button>
-              <button id="redoDraw" type="button" class="ghost">Redo</button>
-              <button id="clearDraw" type="button" class="ghost">Clear</button>
-            </div>
-
-            <p class="hint">Draw directly on the paper. Shapes appear in black, exactly as they will print. Drawing room extends the editing page, and the print crops to your ink when you leave Draw mode.</p>
-            <p id="drawCount" class="hint"></p>
-          </div>
-
-          <div class="actions">
-            <button id="printBtn" class="primary">Print</button>
-            <button id="previewBtn" class="secondary">Refresh preview</button>
-            <button id="dryRunBtn" class="ghost">Save preview only</button>
-          </div>
-          <p id="messageBox" class="message" aria-live="polite"></p>
-        </section>
-
-        <section class="preview-panel" aria-label="Print preview">
-          <div class="section-head">
-            <h1>Preview</h1>
-            <div class="preview-head-actions">
-              <span id="previewMeta">waiting</span>
-              <button id="drawModeBtn" type="button" class="mini ghost">Draw</button>
-            </div>
-          </div>
-          <div class="paper-wrap">
-            <div class="paper">
-              <div class="paper-surface">
-                <img id="preview" alt="Thermal print preview" hidden />
-                <canvas id="drawCanvas" aria-label="Drawing layer" hidden></canvas>
-                <div id="previewEmpty" class="empty">Your print will appear here.</div>
-              </div>
-              <div id="feedStrip" class="feed-strip" hidden></div>
-            </div>
-          </div>
-          <div class="preview-meta">
-            <span id="previewSize"></span>
-            <a id="downloadLink" download="thermal-preview.png" hidden>Download PNG</a>
-          </div>
-          <div id="inspiration" class="inspiration">
-            <span>Try:</span>
-          </div>
-        </section>
-      </main>
-
-      <section class="lower">
-        <div class="history">
-          <div class="section-head">
-            <h2>Recent prints</h2>
-            <span id="historyCount"></span>
-          </div>
-          <div id="historyList" class="history-list">
-            <div class="history-empty">Nothing printed yet.</div>
+        <div class="group editor">
+          <input id="title" type="text" placeholder="Title" aria-label="Title" autocomplete="off" maxlength="200" />
+          <textarea id="message" aria-label="Message" maxlength="8000"></textarea>
+          <div id="formatBar" class="format-bar" role="toolbar" aria-label="Formatting">
+            <button type="button" data-wrap="**" aria-label="Bold" title="Bold"><b>B</b></button>
+            <button type="button" data-wrap="*" aria-label="Italic" title="Italic"><i>I</i></button>
+            <button type="button" data-wrap="++" aria-label="Underline" title="Underline"><u>U</u></button>
+            <button type="button" data-prefix="- " aria-label="Bulleted list" title="Bulleted list"><svg><use href="#i-bullets" /></svg></button>
+            <button type="button" data-prefix="[ ] " aria-label="Checklist" title="Checklist"><svg><use href="#i-check" /></svg></button>
           </div>
         </div>
 
-        <div class="connection">
-          <div class="section-head">
-            <h2>Printer</h2>
-            <span id="transportLabel">local bridge</span>
+        <div class="group">
+          <div class="row">
+            <span class="row-label">Photo</span>
+            <img id="imageThumb" class="thumb" alt="Selected photo" hidden />
+            <button id="clearImage" type="button" class="link destructive" hidden>Remove</button>
+            <button id="chooseImage" type="button" class="link">Choose…</button>
+            <input id="image" type="file" accept="image/*" hidden />
           </div>
-          <div id="printerInfo" class="printer-info">Not connected.</div>
-          <div class="printer-actions">
-            <button id="scanBtn" class="secondary">Scan Bluetooth</button>
-            <button id="mockBtn" class="ghost">Use mock printer</button>
-            <button id="disconnectBtn" class="ghost">Disconnect</button>
+          <label id="photoModeRow" class="row" hidden>
+            <span class="row-label">Smooth Shading</span>
+            <input id="photoMode" type="checkbox" class="switch" checked />
+          </label>
+          <div class="row">
+            <span class="row-label">Drawing</span>
+            <span id="drawCount" class="row-value"></span>
+            <button id="drawModeBtn" type="button" class="link">Draw…</button>
           </div>
-          <div id="deviceList" class="device-list"></div>
+          <label class="row">
+            <span class="row-label">QR Code</span>
+            <input id="qr" type="text" class="row-input" placeholder="Link or text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="900" />
+          </label>
+          <label class="row">
+            <span class="row-label">Footer</span>
+            <input id="footer" type="text" class="row-input" placeholder="None" autocomplete="off" maxlength="500" />
+          </label>
+          <label class="row">
+            <span class="row-label">Date and Time</span>
+            <input id="autoFooter" type="checkbox" class="switch" checked />
+          </label>
         </div>
       </section>
-    </div>
 
-    <script src="/app.js?v=7"></script>
+      <section class="preview-pane" aria-label="Print preview">
+        <div id="drawBar" class="draw-bar" hidden>
+          <div class="draw-row">
+            <div id="drawTools" class="tools" role="toolbar" aria-label="Drawing tools">
+              <button type="button" data-tool="pen" aria-label="Pen" title="Pen"><svg><use href="#i-pen" /></svg></button>
+              <button type="button" data-tool="line" aria-label="Line" title="Line"><svg><use href="#i-line" /></svg></button>
+              <button type="button" data-tool="arrow" aria-label="Arrow" title="Arrow"><svg><use href="#i-arrow" /></svg></button>
+              <button type="button" data-tool="rect" aria-label="Rectangle" title="Rectangle"><svg><use href="#i-rect" /></svg></button>
+              <button type="button" data-tool="ellipse" aria-label="Oval" title="Oval"><svg><use href="#i-ellipse" /></svg></button>
+              <button type="button" data-tool="triangle" aria-label="Triangle" title="Triangle"><svg><use href="#i-triangle" /></svg></button>
+              <button type="button" data-tool="text" aria-label="Text label" title="Text label"><svg><use href="#i-text" /></svg></button>
+            </div>
+          </div>
+          <div class="draw-row">
+            <label id="strokeField" class="mini-slider">Thickness <input id="strokeWidth" type="range" min="1" max="12" step="1" value="3" /></label>
+            <label id="drawTextField" class="mini-slider" hidden>Text Size <input id="drawTextSize" type="range" min="12" max="48" step="1" value="24" /></label>
+            <label id="fillField" class="mini-check" hidden><input id="fillShape" type="checkbox" /> Filled</label>
+            <span class="spacer"></span>
+            <button id="undoDraw" type="button" class="icon-button" aria-label="Undo" title="Undo"><svg><use href="#i-undo" /></svg></button>
+            <button id="redoDraw" type="button" class="icon-button" aria-label="Redo" title="Redo"><svg><use href="#i-redo" /></svg></button>
+            <button id="clearDraw" type="button" class="icon-button" aria-label="Delete drawing" title="Delete drawing"><svg><use href="#i-trash" /></svg></button>
+            <button id="doneDraw" type="button" class="link strong">Done</button>
+          </div>
+        </div>
+
+        <div class="desk">
+          <div class="paper">
+            <div class="paper-surface">
+              <img id="preview" alt="Preview of your print" hidden />
+              <canvas id="drawCanvas" aria-label="Drawing area" hidden></canvas>
+              <div id="previewEmpty" class="empty">
+                <p>Start typing to see your print here, or try one of these.</p>
+                <div id="samples" class="chips"></div>
+              </div>
+            </div>
+            <div id="feedStrip" class="feed-strip" hidden></div>
+          </div>
+          <p class="caption"><span id="previewSize"></span> <a id="downloadLink" class="link" hidden>Save Image</a></p>
+        </div>
+
+        <div class="print-bar">
+          <div class="stepper" role="group" aria-label="Copies">
+            <button id="copiesDown" type="button" aria-label="Fewer copies">−</button>
+            <output id="copies">1 copy</output>
+            <button id="copiesUp" type="button" aria-label="More copies">+</button>
+          </div>
+          <button id="printBtn" type="button" class="primary" title="Print (⌘ Return)">Print</button>
+        </div>
+      </section>
+
+      <section class="settings" aria-label="Print settings">
+        <h2>Print Quality</h2>
+        <div class="group">
+          <div class="row stacked">
+            <label class="row-head" for="darkness"><span class="row-label">Darkness</span><span id="darknessVal" class="row-value"></span></label>
+            <input id="darkness" type="range" min="1" max="5" step="1" value="3" />
+            <div class="scale" aria-hidden="true"><span>Lighter</span><span>Darker</span></div>
+          </div>
+          <div class="row stacked">
+            <label class="row-head" for="feed"><span class="row-label">Blank Paper at End</span><span id="feedVal" class="row-value"></span></label>
+            <input id="feed" type="range" min="0" max="200" step="8" value="80" />
+          </div>
+          <label id="labelModeRow" class="row" hidden>
+            <span class="row-label">Label Paper</span>
+            <input id="labelMode" type="checkbox" class="switch" />
+          </label>
+        </div>
+        <p id="darknessHint" class="footnote"></p>
+
+        <h2>Text</h2>
+        <div class="group">
+          <label class="row">
+            <span class="row-label">Font</span>
+            <select id="fontFamily" class="row-select"><option value="">Automatic</option></select>
+          </label>
+          <label class="row">
+            <span class="row-label">Weight</span>
+            <select id="fontWeight" class="row-select">
+              <option value="300">Light</option>
+              <option value="400" selected>Regular</option>
+              <option value="500">Medium</option>
+              <option value="600">Semibold</option>
+              <option value="700">Bold</option>
+              <option value="900">Black</option>
+            </select>
+          </label>
+          <div class="row stacked">
+            <label class="row-head" for="fontSize"><span class="row-label">Size</span><span id="fontSizeVal" class="row-value"></span></label>
+            <input id="fontSize" type="range" min="8" max="48" step="1" value="24" />
+          </div>
+          <div class="row">
+            <span class="row-label">Alignment</span>
+            <fieldset class="segmented small" aria-label="Alignment">
+              <label title="Left"><input type="radio" name="textAlign" value="left" aria-label="Left" checked /><span><svg><use href="#i-left" /></svg></span></label>
+              <label title="Center"><input type="radio" name="textAlign" value="center" aria-label="Center" /><span><svg><use href="#i-center" /></svg></span></label>
+              <label title="Right"><input type="radio" name="textAlign" value="right" aria-label="Right" /><span><svg><use href="#i-right" /></svg></span></label>
+            </fieldset>
+          </div>
+        </div>
+
+        <details>
+          <summary>More Text Options</summary>
+          <div class="group">
+            <div class="row stacked">
+              <label class="row-head" for="lineSpacing"><span class="row-label">Line Spacing</span><span id="lineSpacingVal" class="row-value"></span></label>
+              <input id="lineSpacing" type="range" min="0.8" max="2" step="0.05" value="1" />
+            </div>
+            <div class="row stacked">
+              <label class="row-head" for="letterSpacing"><span class="row-label">Letter Spacing</span><span id="letterSpacingVal" class="row-value"></span></label>
+              <input id="letterSpacing" type="range" min="-2" max="10" step="1" value="0" />
+            </div>
+            <div class="row">
+              <span class="row-label">Direction</span>
+              <fieldset class="segmented small" aria-label="Direction">
+                <label><input type="radio" name="orientation" value="horizontal" checked /><span>Across</span></label>
+                <label><input type="radio" name="orientation" value="vertical" /><span>Along Roll</span></label>
+              </fieldset>
+            </div>
+            <div class="row">
+              <span class="row-label">Your Own Font</span>
+              <button id="uploadFontBtn" type="button" class="link">Add File…</button>
+              <input id="fontUpload" type="file" accept=".ttf,.otf,.ttc,.otc" hidden />
+            </div>
+          </div>
+        </details>
+      </section>
+    </main>
+
+    <!-- Sheets -->
+    <dialog id="printerSheet" class="sheet" aria-labelledby="printerTitle">
+      <header><h2 id="printerTitle">Printer</h2><button type="button" class="link strong" data-close>Done</button></header>
+      <div class="sheet-body">
+        <div class="group">
+          <div class="row"><span id="printerName" class="row-label strong"></span><span id="printerState" class="row-value"></span></div>
+          <div id="printerDetails"></div>
+          <div class="row"><button id="connectBtn" type="button" class="link"></button></div>
+        </div>
+        <p id="printerHint" class="footnote"></p>
+        <h2>Nearby Printers</h2>
+        <div class="group">
+          <div id="deviceList"></div>
+          <div class="row"><button id="scanBtn" type="button" class="link">Search for Printers</button></div>
+        </div>
+        <p id="scanHint" class="footnote">Press the button on the printer to wake it. If it doesn’t appear, quit the Fun Print app on your phone, because the printer accepts one connection at a time.</p>
+        <div class="group">
+          <div class="row"><button id="mockBtn" type="button" class="link">Use a Practice Printer</button></div>
+        </div>
+        <p class="footnote">Practice prints are saved as images and use no paper.</p>
+      </div>
+    </dialog>
+
+    <dialog id="historySheet" class="sheet" aria-labelledby="historyTitle">
+      <header><button id="historyBack" type="button" class="link" hidden>Back</button><h2 id="historyTitle">Recent Prints</h2><button type="button" class="link strong" data-close>Done</button></header>
+      <div class="sheet-body">
+        <div id="historyList" class="history-grid"></div>
+        <div id="historyDetail" class="history-detail" hidden><img id="historyImage" alt="" /></div>
+      </div>
+    </dialog>
+
+    <dialog id="phoneSheet" class="sheet" aria-labelledby="phoneTitle">
+      <header><h2 id="phoneTitle">Print from Your Phone</h2><button type="button" class="link strong" data-close>Done</button></header>
+      <div class="sheet-body">
+        <div class="group">
+          <label class="row"><span class="row-label">Phone Access</span><input id="phoneToggle" type="checkbox" class="switch" /></label>
+        </div>
+        <div id="phonePairing" hidden>
+          <div class="qr-card"><img id="phoneQr" alt="Pairing code" /></div>
+          <ol class="steps">
+            <li>Join the same Wi-Fi as this computer.</li>
+            <li>Scan the code with your phone’s camera.</li>
+            <li>Tap Share, then Add to Home Screen, to keep it as an app.</li>
+          </ol>
+          <div class="group"><div class="row"><input id="phoneLink" type="text" class="row-input start" aria-label="Pairing link" readonly /></div></div>
+          <div class="group"><div class="row"><button id="phoneReset" type="button" class="link destructive">Disconnect All Phones</button></div></div>
+        </div>
+        <p class="footnote">Your phone sends prints to this computer, which passes them to the printer. Keep this computer awake with Thermal running. Only phones that scan the code can print, so don’t share it.</p>
+      </div>
+    </dialog>
+
+    <dialog id="alert" class="alert" aria-labelledby="alertTitle" aria-describedby="alertText">
+      <h2 id="alertTitle"></h2>
+      <p id="alertText"></p>
+      <div id="alertButtons" class="alert-buttons"></div>
+    </dialog>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+    <script src="/app.js?v=8"></script>
   </body>
 </html>

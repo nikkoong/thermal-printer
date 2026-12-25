@@ -57,7 +57,7 @@ class PrinterTransport(Protocol):
         self,
         image: Image.Image,
         *,
-        density: int | None = None,
+        darkness: int | None = None,
         feed_dots: int = 80,
         label_mode: bool = False,
     ) -> dict[str, Any]: ...

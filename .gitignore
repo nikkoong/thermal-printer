@@ -12,3 +12,4 @@ build/
 .thermal/
 *.png
 !assets/**/*.png
+!src/thermal/web/icon.png

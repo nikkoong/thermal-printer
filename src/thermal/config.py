@@ -6,6 +6,8 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any
 
+from .darkness import DEFAULT_DARKNESS, clamp_darkness, from_density
+
 APP_DIR = Path(os.environ.get("THERMAL_CONFIG_DIR", "~/.config/thermal-printer")).expanduser()
 CONFIG_PATH = APP_DIR / "config.json"
 DATA_DIR = Path(
@@ -29,7 +31,7 @@ class Config:
     device_address: str | None = None
 
     width_px: int = 384
-    density: int = 1  # 0..2
+    darkness: int = DEFAULT_DARKNESS  # 1 (light) .. 5 (maximum)
     feed_dots: int = 80
     label_mode: bool = False
 
@@ -49,6 +51,10 @@ class Config:
     api_host: str = "127.0.0.1"
     api_port: int = 8787
     auto_connect: bool = True
+
+    # Serve the web app to phones on the local network, guarded by access_key.
+    phone_access: bool = False
+    access_key: str | None = None
 
     @classmethod
     def load(cls, path: Path | None = None) -> Config:
@@ -71,12 +77,24 @@ class Config:
     def save(self, path: Path | None = None) -> Path:
         config_path = path or CONFIG_PATH
         config_path.parent.mkdir(parents=True, exist_ok=True)
-        config_path.write_text(json.dumps(asdict(self), indent=2) + "\n")
+        _write_private(config_path, asdict(self))
+        return config_path
+
+    def save_values(self, values: dict[str, Any], path: Path | None = None) -> Path:
+        """Write only these settings, keeping one-off flags like --mock out of the file."""
+        config_path = path or CONFIG_PATH
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        stored: dict[str, Any] = {}
+        if config_path.exists():
+            stored = json.loads(config_path.read_text())
+        _write_private(config_path, {**stored, **values})
         return config_path
 
     def public(self) -> dict[str, Any]:
         """Config safe to expose to the local web UI."""
-        return asdict(self)
+        data = asdict(self)
+        del data["access_key"]
+        return data
 
     @property
     def api_url(self) -> str:
@@ -86,6 +104,13 @@ class Config:
         return f"http://{host}:{self.api_port}"
 
 
+def _write_private(path: Path, data: dict[str, Any]) -> None:
+    # The file holds the phone pairing key, so keep it readable by its owner only.
+    path.touch(mode=0o600, exist_ok=True)
+    path.chmod(0o600)
+    path.write_text(json.dumps(data, indent=2) + "\n")
+
+
 def _env_overrides() -> dict[str, Any]:
     mapping = {
         "THERMAL_TRANSPORT": ("transport", str),
@@ -93,7 +118,8 @@ def _env_overrides() -> dict[str, Any]:
         "THERMAL_DEVICE": ("device_name", str),
         "THERMAL_ADDRESS": ("device_address", str),
         "THERMAL_WIDTH": ("width_px", int),
-        "THERMAL_DENSITY": ("density", int),
+        "THERMAL_DENSITY": ("darkness", lambda value: from_density(int(value))),  # old name
+        "THERMAL_DARKNESS": ("darkness", lambda value: clamp_darkness(int(value))),
         "THERMAL_FEED": ("feed_dots", int),
         "THERMAL_LABEL_MODE": ("label_mode", _as_bool),
         "THERMAL_CHUNK_SIZE": ("chunk_size", int),

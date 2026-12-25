@@ -227,7 +227,7 @@ class PrinterManager:
                         results.append(
                             await self._transport.print_image(
                                 rendered.image,
-                                density=request.density,
+                                darkness=request.darkness,
                                 feed_dots=request.feed_dots,
                                 label_mode=request.label_mode,
                             )

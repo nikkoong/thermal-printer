@@ -8,6 +8,7 @@ from PIL import Image
 
 from .. import protocol
 from ..config import Config
+from ..darkness import level
 from .base import PrinterTransport, TransportError
 
 try:
@@ -69,7 +70,7 @@ class SerialEscPosTransport(PrinterTransport):
         self,
         image: Image.Image,
         *,
-        density: int | None = None,
+        darkness: int | None = None,
         feed_dots: int = 80,
         label_mode: bool = False,
     ) -> dict[str, Any]:
@@ -80,7 +81,7 @@ class SerialEscPosTransport(PrinterTransport):
         payload = protocol.build_escpos_job(
             image,
             feed_dots=feed_dots,
-            density=self.config.density if density is None else density,
+            density=level(self.config.darkness if darkness is None else darkness).coarse,
             width_px=self.config.width_px,
         )
         self._port.write(payload)

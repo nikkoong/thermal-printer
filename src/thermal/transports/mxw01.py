@@ -8,6 +8,7 @@ from PIL import Image
 
 from .. import protocol
 from ..config import Config
+from ..darkness import level
 from .base import ProtocolMismatch, TransportError
 from .luck import LuckBleTransport, normalize_uuid
 
@@ -206,7 +207,7 @@ class Mxw01BleTransport(LuckBleTransport):
         self,
         image: Image.Image,
         *,
-        density: int | None = None,
+        darkness: int | None = None,
         feed_dots: int = 80,
         label_mode: bool = False,
     ) -> dict[str, Any]:
@@ -238,10 +239,8 @@ class Mxw01BleTransport(LuckBleTransport):
             if status is not None and not status.ok:
                 raise TransportError(f"Printer reports: {status.describe()}")
 
-            intensity = protocol.mxw01_intensity(
-                self.config.density if density is None else density
-            )
-            await self._send_frame(protocol.MXW01_CMD_INTENSITY, bytes([intensity]))
+            heat = level(self.config.darkness if darkness is None else darkness).heat
+            await self._send_frame(protocol.MXW01_CMD_INTENSITY, bytes([heat]))
 
             request = height.to_bytes(2, "little") + bytes([line_bytes, mode])
             ack = await self._query(protocol.MXW01_CMD_PRINT, request, timeout=5.0)

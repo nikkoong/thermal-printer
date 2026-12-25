@@ -198,12 +198,6 @@ def mxw01_frame(command: int, data: bytes = b"", *, with_crc: bool = True) -> by
     return header + payload + bytes([checksum, MXW01_TERMINATOR])
 
 
-def mxw01_intensity(density: int | None) -> int:
-    """Map the UI's 0..2 density to the printer's 0..100 intensity."""
-    level = 1 if density is None else max(0, min(2, int(density)))
-    return {0: 0x3C, 1: 0x5D, 2: 0x64}[level]
-
-
 _REVERSE_BITS = tuple(int(f"{value:08b}"[::-1], 2) for value in range(256))
 
 

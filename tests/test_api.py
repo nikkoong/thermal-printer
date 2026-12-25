@@ -4,17 +4,16 @@ import base64
 import io
 from pathlib import Path
 
-from fastapi.testclient import TestClient
 from PIL import Image
 
 from thermal.config import Config
 from thermal.service import create_app
 
 
-def test_preview_and_mock_print(tmp_path: Path) -> None:
+def test_preview_and_mock_print(tmp_path: Path, local_client) -> None:
     config = Config(transport="mock", api_host="127.0.0.1", api_port=8787)
     app = create_app(config=config, mock=True, data_dir=tmp_path)
-    with TestClient(app) as client:
+    with local_client(app) as client:
         health = client.get("/api/health")
         assert health.status_code == 200
         assert health.json()["ok"] is True
@@ -48,18 +47,18 @@ def test_preview_and_mock_print(tmp_path: Path) -> None:
         assert image.headers["content-type"] == "image/png"
 
 
-def test_print_without_message_is_422(tmp_path: Path) -> None:
+def test_print_without_message_is_422(tmp_path: Path, local_client) -> None:
     config = Config(transport="mock")
     app = create_app(config=config, mock=True, data_dir=tmp_path)
-    with TestClient(app) as client:
+    with local_client(app) as client:
         response = client.post("/api/print", json={"message": ""})
         assert response.status_code == 422
 
 
-def test_config_and_templates(tmp_path: Path) -> None:
+def test_config_and_templates(tmp_path: Path, local_client) -> None:
     config = Config(transport="mock")
     app = create_app(config=config, mock=True, data_dir=tmp_path)
-    with TestClient(app) as client:
+    with local_client(app) as client:
         data = client.get("/api/config").json()
         assert "styles" in data
         assert "note" in data["styles"]
@@ -71,10 +70,10 @@ def test_config_and_templates(tmp_path: Path) -> None:
         assert len(templates["samples"]) >= 3
 
 
-def test_typography_drawings_and_fonts(tmp_path: Path) -> None:
+def test_typography_drawings_and_fonts(tmp_path: Path, local_client) -> None:
     config = Config(transport="mock")
     app = create_app(config=config, mock=True, data_dir=tmp_path)
-    with TestClient(app) as client:
+    with local_client(app) as client:
         payload = {
             "message": "Hello **world**",
             "title": "STYLED",
@@ -84,7 +83,7 @@ def test_typography_drawings_and_fonts(tmp_path: Path) -> None:
             "font_weight": 700,
             "font_underline": True,
             "text_align": "center",
-            "density": 2,
+            "darkness": 5,
             "feed_dots": 120,
             "min_height": 300,
             "drawings": [
@@ -96,7 +95,7 @@ def test_typography_drawings_and_fonts(tmp_path: Path) -> None:
         assert preview.status_code == 200, preview.text
         assert preview.headers["X-Print-Width"] == "384"
         assert int(preview.headers["X-Print-Height"]) >= 300
-        assert preview.headers["X-Print-Density"] == "2"
+        assert preview.headers["X-Print-Darkness"] == "5"
         assert preview.headers["X-Print-Feed"] == "120"
 
         fonts = client.get("/api/fonts")
@@ -113,14 +112,14 @@ def test_typography_drawings_and_fonts(tmp_path: Path) -> None:
         assert invalid.status_code == 422
 
 
-def test_photo_mode_preview_headers(tmp_path: Path) -> None:
+def test_photo_mode_preview_headers(tmp_path: Path, local_client) -> None:
     buffer = io.BytesIO()
     Image.linear_gradient("L").save(buffer, format="PNG")
     encoded = base64.b64encode(buffer.getvalue()).decode()
 
     config = Config(transport="mock")
     app = create_app(config=config, mock=True, data_dir=tmp_path)
-    with TestClient(app) as client:
+    with local_client(app) as client:
         payload = {"message": "", "image_base64": encoded, "photo_mode": True}
         photo = client.post("/api/preview", json=payload)
         assert photo.status_code == 200, photo.text

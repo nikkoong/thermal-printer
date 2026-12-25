@@ -104,7 +104,7 @@ The print tool accepts:
 - `image_path`: absolute path to an image to print below the text
 - `copies`: 1–5
 - `dry_run`: render and save a preview without printing
-- `density`: 0 (light) to 2 (dark)
+- `darkness`: 1 (light) to 5 (maximum); leave out to use the user's saved setting
 - `feed_dots`: extra paper feed after printing
 - `label_mode`: die-cut label positioning; use only with label stock (LuckPrinter only; ignored by MXW01)
 
@@ -116,7 +116,7 @@ before printing if the user asks whether the printer is ready, or if a print fai
 - Call the status tool to check for paper empty, cover open, low battery, or overheating.
 - Make sure the printer is awake and the phone app (Fun Print) is not holding the BLE connection.
   Force-quit the app and turn off phone Bluetooth if necessary.
-- Retry with a shorter message, lower `density`, or a larger `feed_dots`.
+- Retry with a shorter message, lower `darkness`, or a larger `feed_dots`.
 - If the service is not running, the plugin will try to start it. If it cannot, tell the user to
   run `uv run thermal serve --open` in the project directory and check `.thermal/daemon.log`.
 

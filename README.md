@@ -72,8 +72,13 @@ uv run thermal serve --open
 ```
 
 This starts the local daemon and opens <http://127.0.0.1:8787>. If it is already running, just
-open that URL. In the Printer panel, click **Scan Bluetooth**, pick `* MXW01`, then compose and
-click **Print**.
+open that URL. Click the printer status at the top, choose **Search for Printers**, connect to
+`MXW01`, then write something and click **Print**.
+
+### 4. Print from your phone
+
+Click the phone icon in the web app, turn on **Phone Access**, and scan the code with your phone.
+See [Printing from your phone](#printing-from-your-phone).
 
 ### If the printer disconnects
 
@@ -82,7 +87,7 @@ The printer drops the BLE connection when it sleeps or when the phone app takes 
 1. Press the printer's power/feed button to wake it.
 2. Force-quit **Fun Print**, and turn off phone Bluetooth if it keeps reconnecting.
 3. Reconnect:
-   - **Web app:** click **Connect** in the Printer panel, then pick `* MXW01`.
+   - **Web app:** just print again, or click the printer status and choose **Connect**.
    - **CLI:** just print again — the daemon reconnects automatically before printing:
      ```sh
      uv run thermal print "Back online" --title "RECONNECTED"
@@ -229,7 +234,7 @@ project is opened in OpenCode. A companion skill at
 plugin registers two tools:
 
 - **`print`** — render and print a note. Supports `title`, `style`, `footer`, `qr`, `image_path`,
-  `copies`, `density`, `feed_dots`, `label_mode`, and `dry_run`.
+  `copies`, `darkness`, `feed_dots`, `label_mode`, and `dry_run`.
 - **`status`** — check connection, battery, paper/cover, and model.
 
 Ask your agent things like:
@@ -277,7 +282,7 @@ curl -s http://127.0.0.1:8787/api/print \
 
 ## Web UI
 
-The UI is intentionally local-only and served by the same process as the API:
+The UI is served by the same process as the API:
 
 - Live 384 px preview, including QR codes, images, typography, and annotations
 - `note`, `receipt`, `quote`, `task`, and `sticker` layouts
@@ -287,20 +292,19 @@ The UI is intentionally local-only and served by the same process as the API:
 - Markdown-lite inline styles: `**bold**`, `*italic*`, `++underline++`, `~~strike~~`, `` `code` ``
 - An annotation mode with pen, lines, arrows, outlined or filled rectangles,
   ellipses, triangles, and text labels — all burned into the printed bitmap
-- Density/feed controls, label mode, photo mode, and an optional automatic date/source footer
-- Bluetooth scan + connect, mock printer, battery/status readout
+- Darkness and blank-paper controls that are saved for every print, from any device
+- Photo smoothing and an optional automatic date
+- Bluetooth search and connect, a practice printer, and battery/status readout
 - Recent print history with PNG previews
 
 To connect the real MXW01 from the UI:
 
 1. Open <http://127.0.0.1:8787>.
 2. Wake the printer and force-quit **Fun Print**.
-3. Click **Scan Bluetooth**.
-4. Pick the row marked `* MXW01` (the address is a machine-specific CoreBluetooth UUID).
-5. Wait for the status pill to say **online**; the panel should show model `MXW01`, firmware
-   `1.9.3.1.1`, and the battery percentage.
-6. Compose a short note and click **Print**. The message at the bottom reports the transport and
-   elapsed time; the printer sends `AA` when the physical print completes.
+3. Click the printer status at the top, then **Search for Printers**.
+4. Click **Connect** next to `MXW01`.
+5. Wait for the status to say **Ready**; the sheet also shows the battery and firmware.
+6. Write a short note and click **Print**.
 
 If the scan lists `MXW01` but connecting fails, run
 `uv run thermal connect --name MXW01 --protocol mxw01` once from the project directory. That saves
@@ -308,7 +312,46 @@ the correct name and protocol for the UI and the agent plugin.
 
 Text is rendered with high-quality system fonts and thresholded for crisp output. On the MXW01,
 photos automatically use the printer’s 4-bit grayscale mode (two pixels per byte, 16 tones) for
-smoother, less dithered images; disable **Photo mode** in the UI to fall back to 1-bit dithering.
+smoother, less dithered images; turn off **Smooth Shading** in the UI to fall back to 1-bit
+dithering. Text next to a photo stays solid black.
+
+### Darkness
+
+**Darkness** runs from 1 to 5, and the default is 3 (Dark). It changes heat and line thickness
+together, because heat alone does not make a one-dot-wide line look solid:
+
+| Level | Name | MXW01 heat | Lines |
+| --- | --- | --- | --- |
+| 1 | Light | 75 | as drawn |
+| 2 | Normal | 93 (the old default) | as drawn |
+| 3 | Dark | 115 | slightly thicker |
+| 4 | Extra Dark | 130 | thicker |
+| 5 | Maximum | 150 | thickest |
+
+Other MXW01 drivers warn that heat above 150 can damage the paper, so the scale stops there. If
+fine print smudges or the holes in letters fill in, go down a level. The older `density` setting
+(0–2) is still accepted by the HTTP API and `THERMAL_DENSITY`; a `density` saved in the config file
+is ignored.
+
+## Printing from your phone
+
+The phone sends prints to the computer, and the computer passes them to the printer over Bluetooth.
+(iPhone browsers have no Bluetooth access, so the phone cannot drive the printer directly.)
+
+1. In the web app on the computer, click the phone icon and turn on **Phone Access**.
+2. On the same Wi-Fi, scan the code with your phone's camera.
+3. In Safari, tap **Share → Add to Home Screen** to keep it as an app.
+
+The computer must be awake with `thermal serve` running. Phone Access stays on across restarts;
+`thermal serve --phone` also turns it on. If macOS asks whether to accept incoming connections,
+allow it.
+
+Phone Access opens port 8788 on your network. Every request there needs the key in the code;
+**Disconnect All Phones** replaces it. Traffic is plain HTTP, so use it only on a network you trust.
+
+You can also print from the iPhone Shortcuts app, the share sheet, or Siri. Add a **Get Contents of
+URL** action: method `POST`, URL `http://<your-mac>.local:8788/api/print`, a header `X-Thermal-Key`
+with the key from the pairing link, and a JSON body with a `message` field.
 
 ## Configuration
 
@@ -317,7 +360,7 @@ Config is stored at `~/.config/thermal-printer/config.json`. Inspect or change i
 ```sh
 uv run thermal config show
 uv run thermal config path
-uv run thermal config set density 2
+uv run thermal config set darkness 4
 uv run thermal config set feed_dots 100
 uv run thermal config set label_mode true
 ```
@@ -331,7 +374,7 @@ Useful environment overrides:
 | `THERMAL_TRANSPORT` | `auto`, `ble`, `serial`, or `mock` |
 | `THERMAL_PROTOCOL` | `auto` (default), `mxw01`, `luck`, or `escpos` |
 | `THERMAL_WIDTH` | Print width in pixels (default 384) |
-| `THERMAL_DENSITY` | 0–2 |
+| `THERMAL_DARKNESS` | 1 (light) to 5 (maximum), default 3 |
 | `THERMAL_FEED` | Feed dots after a print |
 | `THERMAL_API_PORT` | Web/API port (default 8787) |
 | `THERMAL_MOCK=1` | Use the mock printer |
@@ -378,7 +421,7 @@ reusable; add a transport under `src/thermal/transports/`.
 
 **Connected, but nothing prints**
 - Check `thermal status`: paper empty, cover open, low battery, or overheating will block printing.
-- Try `density 2`; thermal paper can vary.
+- Raise **Darkness**; thermal paper can vary.
 - Start with a short message and `feed_dots 100`.
 - Run `uv run thermal doctor --json` and check the raw model/firmware responses.
 - If the printer uses a different protocol, the raster may be ignored. Capture the GATT dump and
@@ -410,7 +453,8 @@ reusable; add a transport under `src/thermal/transports/`.
 
 ## Safety / privacy
 
-The API binds to `127.0.0.1` by default. Do not expose it publicly without adding authentication.
+The API binds to `127.0.0.1` by default. Requests from any other device need the pairing key (see
+[Printing from your phone](#printing-from-your-phone)). Do not expose it to the internet.
 Printed text is stored as PNG previews and job metadata under
 `~/.local/share/thermal-printer/history/`. Do not ask the agent to print secrets, tokens, or
 private user data.

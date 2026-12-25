@@ -14,6 +14,8 @@ from typing import Literal
 import qrcode
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
+from .darkness import DEFAULT_DARKNESS, clamp_darkness, level
+
 Style = Literal["note", "receipt", "quote", "sticker", "task"]
 
 STYLES: tuple[Style, ...] = ("note", "receipt", "quote", "sticker", "task")
@@ -65,7 +67,7 @@ class PrintRequest:
     image: Image.Image | None = None
     invert_image: bool = False
     width_px: int = 384
-    density: int = 1
+    darkness: int = DEFAULT_DARKNESS  # 1..5
     feed_dots: int = 80
     label_mode: bool = False
     source: str | None = None
@@ -448,6 +450,20 @@ def _measure_run(draw: ImageDraw.ImageDraw, run: _Run) -> float:
     return _measure(draw, run.text, run.font)
 
 
+def _ink_spread(font: ImageFont.ImageFont, ink: float) -> float:
+    """Extra outline, in dots, that makes thin strokes print as solid lines.
+
+    Proportional to the text size so small letters keep their holes and dots, and halved for
+    bold faces, which are already wide enough to print solidly.
+    """
+    spread = min(1.0, getattr(font, "size", 10) * ink)
+    try:
+        style = (font.getname()[1] or "").lower()
+    except (AttributeError, OSError):
+        style = ""
+    return spread / 2 if any(name in style for name in ("bold", "heavy", "black")) else spread
+
+
 def _ascent(font: ImageFont.ImageFont) -> int:
     """Font-constant ascent, so words do not shift based on their glyphs."""
     try:
@@ -599,12 +615,15 @@ class Canvas:
         max_height: int = 8000,
         book: FontBook | None = None,
         photo_mode: bool = False,
+        darkness: int = DEFAULT_DARKNESS,
     ) -> None:
         self.width = width
         self.margin = margin
         self.max_height = max_height
         self.book = book or FontBook()
         self.photo_mode = photo_mode
+        self.darkness = level(darkness)
+        self.photo_boxes: list[tuple[int, int, int, int]] = []
         self.image = Image.new("L", (width, min(max_height, 2400)), 255)
         self.draw = ImageDraw.Draw(self.image)
         self.y = margin
@@ -633,6 +652,7 @@ class Canvas:
         self.y += max(0, int(px))
 
     def rule(self, *, x0: int | None = None, x1: int | None = None, width: int = 1) -> None:
+        width = max(width, self.darkness.line_width)
         x0 = self.margin if x0 is None else x0
         x1 = self.right if x1 is None else x1
         self._ensure(width + 2)
@@ -645,9 +665,11 @@ class Canvas:
         self._ensure(2)
         x = x0
         while x < x1:
-            self.draw.line((x, self.y, min(x + dash, x1), self.y), fill=0)
+            self.draw.line(
+                (x, self.y, min(x + dash, x1), self.y), fill=0, width=self.darkness.line_width
+            )
             x += dash + gap
-        self.y += 1
+        self.y += self.darkness.line_width
 
     def text(
         self,
@@ -659,10 +681,11 @@ class Canvas:
         anchor: str = "la",
         baseline: int | None = None,
         letter_spacing: float = 0.0,
-        stroke_width: int = 0,
+        stroke_width: float = 0,
     ) -> None:
         if not text:
             return
+        stroke_width += _ink_spread(font, self.darkness.ink)
         self._ensure(int(getattr(font, "size", 10) * 1.8))
         y = self.y if baseline is None else baseline
         if letter_spacing:
@@ -707,6 +730,13 @@ class Canvas:
     def crop(self) -> Image.Image:
         bottom = min(self.image.height, max(self.y + self.margin, self.margin * 2))
         return self.image.crop((0, 0, self.width, bottom))
+
+    def photo_mask(self, height: int) -> Image.Image:
+        """0 where a continuous-tone photo sits, 255 everywhere else."""
+        mask = Image.new("L", (self.width, height), 255)
+        for box in self.photo_boxes:
+            mask.paste(0, box)
+        return mask
 
 
 def _draw_runs(
@@ -938,7 +968,9 @@ def _draw_task_item(canvas: Canvas, checked: bool, text: str, book: FontBook, si
     top = canvas.y + max(2, int(round(4 * book.scale)))
     canvas._ensure(box + 6)
     canvas.draw.rectangle(
-        (canvas.margin, top, canvas.margin + box, top + box), outline=0, width=1
+        (canvas.margin, top, canvas.margin + box, top + box),
+        outline=0,
+        width=canvas.darkness.line_width,
     )
     if checked:
         stroke = max(1, int(round(2 * book.scale)))
@@ -1029,9 +1061,17 @@ def _draw_qr(canvas: Canvas, data: str, book: FontBook) -> None:
 
 
 def _draw_image(canvas: Canvas, image: Image.Image, *, invert: bool = False) -> None:
-    prepared = prepare_image(image, canvas.content_width, invert=invert, photo=canvas.photo_mode)
+    prepared = prepare_image(
+        image,
+        canvas.content_width,
+        invert=invert,
+        photo=canvas.photo_mode,
+        gamma=canvas.darkness.gamma,
+    )
     canvas.gap(8)
-    canvas.paste(prepared, (canvas.width - prepared.width) // 2)
+    x, top = (canvas.width - prepared.width) // 2, canvas.y
+    canvas.paste(prepared, x)
+    canvas.photo_boxes.append((x, top, x + prepared.width, top + prepared.height))
     canvas.gap(4)
 
 
@@ -1475,7 +1515,12 @@ def _render_sticker(canvas: Canvas, request: PrintRequest, book: FontBook, block
 
 
 def prepare_image(
-    image: Image.Image, width: int, *, invert: bool = False, photo: bool = False
+    image: Image.Image,
+    width: int,
+    *,
+    invert: bool = False,
+    photo: bool = False,
+    gamma: float = 1.0,
 ) -> Image.Image:
     img = ImageOps.exif_transpose(image)
     if img.mode in {"RGBA", "LA"} or (img.mode == "P" and "transparency" in img.info):
@@ -1487,6 +1532,8 @@ def prepare_image(
     if invert:
         img = ImageOps.invert(img)
     img = ImageOps.autocontrast(img, cutoff=0.5)
+    if gamma != 1.0:
+        img = img.point([round(255 * (value / 255) ** gamma) for value in range(256)])
     target_w = max(1, width)
     target_h = max(1, int(img.height * target_w / max(1, img.width)))
     if photo:
@@ -1669,6 +1716,7 @@ def render(request: PrintRequest) -> RenderedJob:
     style = request.style if request.style in STYLES else "note"
     width = max(128, min(832, int(request.width_px or 384)))
     request.style = style  # type: ignore[assignment]
+    request.darkness = clamp_darkness(request.darkness)
     request.message = sanitize_text(request.message)
     if request.title:
         request.title = sanitize_text(request.title).strip()
@@ -1708,7 +1756,13 @@ def render(request: PrintRequest) -> RenderedJob:
 
     book = FontBook(text)
     margin = 22 if style == "quote" else 18
-    canvas = Canvas(width=width, margin=margin, book=book, photo_mode=request.photo_mode)
+    canvas = Canvas(
+        width=width,
+        margin=margin,
+        book=book,
+        photo_mode=request.photo_mode,
+        darkness=request.darkness,
+    )
     preserve = style in {"receipt", "task", "sticker"}
     blocks = _parse_blocks(request.message, preserve_lines=preserve)
 
@@ -1724,26 +1778,29 @@ def render(request: PrintRequest) -> RenderedJob:
         _render_sticker(canvas, request, book, blocks)
 
     cropped = canvas.crop()
+    photo_mask = canvas.photo_mask(cropped.height)
     if request.orientation == "vertical":
-        cropped = cropped.transpose(Image.Transpose.ROTATE_270)
-        cropped = _fit_width(cropped, width)
+        cropped = _fit_width(cropped.transpose(Image.Transpose.ROTATE_270), width)
+        photo_mask = _fit_width(photo_mask.transpose(Image.Transpose.ROTATE_270), width)
     if request.min_height:
         cropped = _pad_height(cropped, int(round(request.min_height * width / 384)))
     if request.drawings:
         cropped = _draw_drawings(cropped, request.drawings, book)
 
+    # Text and line art are always pure black or white.  Photos were dithered by
+    # prepare_image() unless photo mode is on, so their 0/255 values survive unchanged.
+    solid = cropped.point(lambda p: 0 if p < 170 else 255)
     if request.photo_mode and request.image is not None:
         # Keep the continuous-tone photo; the MXW01 transport switches to its
         # 4bpp grayscale mode when it receives an L-mode image.  Quantizing to
         # the same 16 levels here makes the preview match the data that is
         # actually sent to the print head (0 = white, 15 = black).
-        bw = cropped.point(lambda p: 255 - (((255 - p) >> 4) * 17)).convert("L")
+        # Everything outside the photo stays solid, so captions do not print gray.
+        toned = cropped.point(lambda p: 255 - (((255 - p) >> 4) * 17)).convert("L")
+        outside = _pad_height(photo_mask, cropped.height).point(lambda p: 255 if p > 127 else 0)
+        bw = Image.composite(solid, toned, outside)
     else:
-        # Threshold text and line art to pure black/white.  Photos were
-        # dithered by prepare_image(), so their 0/255 values survive unchanged.
-        bw = cropped.point(lambda p: 0 if p < 170 else 255).convert(
-            "1", dither=Image.Dither.NONE
-        )
+        bw = solid.convert("1", dither=Image.Dither.NONE)
     return RenderedJob(
         image=bw,
         style=style,
@@ -1754,7 +1811,7 @@ def render(request: PrintRequest) -> RenderedJob:
         has_image=request.image is not None,
         has_qr=bool(request.qr),
         meta={
-            "density": request.density,
+            "darkness": request.darkness,
             "feed_dots": request.feed_dots,
             "label_mode": request.label_mode,
             "source": request.source,

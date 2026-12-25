@@ -9,6 +9,7 @@ from PIL import Image
 
 from .. import protocol
 from ..config import Config
+from ..darkness import level
 from .base import Device, PrinterTransport, ProtocolMismatch, TransportError
 
 try:  # imported lazily in some environments
@@ -423,7 +424,7 @@ class LuckBleTransport(PrinterTransport):
         self,
         image: Image.Image,
         *,
-        density: int | None = None,
+        darkness: int | None = None,
         feed_dots: int = 80,
         label_mode: bool = False,
     ) -> dict[str, Any]:
@@ -431,7 +432,7 @@ class LuckBleTransport(PrinterTransport):
             await self.connect()
         async with self._io_lock:
             started = time.monotonic()
-            density = self.config.density if density is None else max(0, min(2, density))
+            density = level(self.config.darkness if darkness is None else darkness).coarse
             protocol_name = (self.config.protocol or "luck").lower()
             if protocol_name == "escpos":
                 payload = protocol.build_escpos_job(
