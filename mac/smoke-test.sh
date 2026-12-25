@@ -10,7 +10,7 @@ running() { pgrep -f "Thermal/venv/bin/thermal serve"; }
 
 echo "1. The app starts the service, and its window loads the page"
 wait_for curl -fs $api/health
-wait_for grep -q "GET /app.js" "$log"
+wait_for grep -q "GET /api/queue" "$log"  # The last thing the page asks for while opening.
 sleep 3
 screencapture -x /tmp/thermal-window.png || true
 
@@ -37,8 +37,8 @@ kill -9 "$(running)"
 sleep 1
 wait_for curl -fs $api/health
 
-echo "6. Quitting stops the service"
+echo "6. Quitting ends the app and the service"
 osascript -e 'tell application id "io.github.nikkoong.thermal" to quit'
-gone() { ! running; }
+gone() { ! running && ! pgrep -f Thermal.app/Contents/MacOS/Thermal; }
 wait_for gone
 echo "All good"

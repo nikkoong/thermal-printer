@@ -146,3 +146,10 @@ def test_drawings_and_min_height() -> None:
 def test_empty_request_without_drawings_still_raises() -> None:
     with pytest.raises(ValueError):
         render(PrintRequest(message="", min_height=0))
+
+
+def test_empty_checkboxes_and_bullets_each_get_a_line() -> None:
+    for line in ("[ ] ", "- "):
+        one = render(PrintRequest(message=line, auto_footer=False)).height
+        three = render(PrintRequest(message="\n".join([line] * 3), auto_footer=False)).height
+        assert three - one > 40

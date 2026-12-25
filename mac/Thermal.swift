@@ -113,8 +113,12 @@ final class Service {
 
     func stop() {
         stopping = true
-        process?.terminate()
-        process?.waitUntilExit()
+        guard let process, process.isRunning else { return }
+        process.terminate()
+        // Let it release the printer, but never hold up quitting: --exit-with-parent is the backstop.
+        // (waitUntilExit can hang here, because it runs the main loop while the app is ending.)
+        let deadline = Date().addingTimeInterval(4)
+        while process.isRunning, Date() < deadline { usleep(50_000) }
     }
 }
 

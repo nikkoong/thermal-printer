@@ -193,7 +193,7 @@ const GALLERY = [
     icon: "☀️", name: "Day Plan",
     make: () => ({
       style: "note", title: "Today",
-      message: `${longDate()}\n\n## Must do\n[ ] \n[ ] \n[ ] \n\n## Nice to do\n[ ] \n[ ] \n\n## Notes\n\n\n`,
+      message: `${longDate()}\n\n## Must do\n[ ] \n[ ] \n[ ] \n\n## Nice to do\n[ ] \n[ ] `,
     }),
   },
   {

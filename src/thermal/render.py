@@ -899,16 +899,16 @@ def _parse_blocks(message: str, *, preserve_lines: bool = False) -> list[tuple[s
             blocks.append(("quote", quote.group(1)))
             continue
 
-        task = re.match(r"^(?:[-*+]\s+)?\[([ xX])\]\s+(.*)$", stripped)
+        task = re.match(r"^(?:[-*+]\s+)?\[([ xX])\](?:\s+(.*))?$", stripped)
         if task:
             emit_paragraph()
-            blocks.append(("task", (task.group(1).lower() == "x", task.group(2))))
+            blocks.append(("task", (task.group(1).lower() == "x", task.group(2) or "")))
             continue
 
-        bullet = re.match(r"^[-*+]\s+(.*)$", stripped)
+        bullet = re.match(r"^[-*+](?:\s+(.*))?$", stripped)
         if bullet:
             emit_paragraph()
-            blocks.append(("bullet", bullet.group(1)))
+            blocks.append(("bullet", bullet.group(1) or ""))
             continue
 
         numbered = re.match(r"^(\d+)[.)]\s+(.*)$", stripped)
@@ -948,10 +948,17 @@ def _draw_heading(canvas: Canvas, level: int, text: str, book: FontBook) -> None
         canvas.gap(2)
 
 
+# An empty item still gets a line, with room to write on it by hand.
+_BLANK_ITEM_HEIGHT = 28
+
+
 def _draw_bullet(canvas: Canvas, text: str, book: FontBook, number: str | None = None) -> None:
     marker = f"{number}." if number else "-"
     font = book.get("sans", 16)
     canvas.text(canvas.margin, marker, font)
+    if not text:
+        canvas.gap(int(_BLANK_ITEM_HEIGHT * book.scale))
+        return
     offset = int(round(18 * book.scale))
     _draw_runs(
         canvas,
@@ -986,6 +993,9 @@ def _draw_task_item(canvas: Canvas, checked: bool, text: str, book: FontBook, si
             fill=0,
             width=stroke,
         )
+    if not text:
+        canvas.gap(int(_BLANK_ITEM_HEIGHT * book.scale))
+        return
     offset = max(14, int(round(20 * book.scale)))
     _draw_runs(
         canvas,
@@ -1284,7 +1294,7 @@ def _render_quote(canvas: Canvas, request: PrintRequest, book: FontBook, blocks:
         )
     quote_mark = book.get("serif", 46)
     canvas.text(canvas.margin, "\u201c", quote_mark, anchor="lt")
-    canvas.gap(2)
+    canvas.gap(int(20 * book.scale))
 
     text_parts: list[str] = []
     for kind, value in blocks:
